@@ -167,6 +167,9 @@ export const agencyUsers = pgTable(
     role: AGENCY_ROLES("role").default("SALES").notNull(),
     // Soft-delete operativo (evita romper historial si se despide a alguien)
     isActive: boolean("is_active").default(true).notNull(),
+    // Versión de sesión: el JWT la lleva y `authenticate` exige que coincida. Logout y cambio de
+    // contraseña la incrementan, así que revocan todos los tokens emitidos antes.
+    sessionVersion: integer("session_version").default(1).notNull(),
     createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
       .defaultNow()
       .notNull(),

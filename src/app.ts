@@ -63,7 +63,7 @@ export interface BuildAppOptions {
    * Comprueba que el usuario de la sesión siga activo (B1). Por defecto consulta la BD
    * (`AuthService.isSessionActive`); las pruebas lo sustituyen porque no tocan Neon.
    */
-  isSessionActive?: (userId: string, agencyId: string) => Promise<boolean>;
+  isSessionActive?: (userId: string, agencyId: string, sessionVersion: number) => Promise<boolean>;
   /**
    * Modo Solo Lectura por suscripción (2026-11-18). Por defecto consulta la agencia
    * (`AgencySubscriptionService.isReadOnly`); las pruebas lo sustituyen.
@@ -167,8 +167,12 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
     // Sesión revocable (decisión del PM, 2026-11-14): un usuario desactivado pierde el acceso en
     // su siguiente petición, aunque su cookie siga vigente. El front, ante un 401, lo manda al login.
     try {
-      const { id, agencyId } = request.user;
-      if (!(await isSessionActive(id, agencyId))) {
+      const { id, agencyId, sessionVersion } = request.user;
+      // Sin versión numérica (token anterior a la revocación de sesiones) no hay sesión válida.
+      if (
+        typeof sessionVersion !== "number" ||
+        !(await isSessionActive(id, agencyId, sessionVersion))
+      ) {
         return reply.status(401).send({ error: INACTIVE_USER_MESSAGE });
       }
     } catch (err) {

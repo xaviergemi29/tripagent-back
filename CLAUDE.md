@@ -41,7 +41,7 @@ src/
 │   ├── storage/uploads.ts              # ★ única implementación de archivos
 │   └── utils/                          # reglas puras (ver "Utilidades obligatorias")
 └── modules/<dominio>/{<dominio>.routes.ts, .schema.ts, .service.ts}   # bookings usa singular (booking.*)
-drizzle/              # migraciones 0000…0047 (todas aplicadas en Neon); meta/ generado, no editar
+drizzle/              # migraciones 0000…0048 (la 0048 está pendiente de aplicar en Neon); meta/ generado, no editar
 public/uploads/{brochures,logos}/   # archivos subidos (en .gitignore)
 test/                 # fuera de src/ (tsc no las compila)
 ```
@@ -57,12 +57,13 @@ test/                 # fuera de src/ (tsc no las compila)
 
 ## Autenticación y seguridad
 
-- `app.authenticate`: JWT de la cookie `token` (1 día) → 401; usuario activo de la agencia del token y agencia activa sin `deletedAt` (`isSessionActive`) → 401 `INACTIVE_USER_MESSAGE`; mutación (no GET/HEAD/OPTIONS) con la agencia en Modo Solo Lectura (`isAgencyReadOnly`) → **402** `SUBSCRIPTION_READ_ONLY`, salvo `READ_ONLY_ALLOWED_ROUTES` en `app.ts` (cambio de contraseña y marcar notificaciones). Una ruta nueva que escribe hereda el candado si usa `authenticate`.
-- `request.user = { id, agencyId, role }`. El `agencyId` sale **solo** de aquí. Los roles no se comprueban (deuda aceptada, G de `../CLAUDE.md`).
+- `app.authenticate`: JWT de la cookie `token` (1 día) → 401; usuario activo de la agencia del token, agencia activa sin `deletedAt` y `sessionVersion` del token igual a `agency_users.session_version` (`isSessionActive(userId, agencyId, sessionVersion)`, una sola consulta) → 401 `INACTIVE_USER_MESSAGE`; un token sin `sessionVersion` numérico → 401 sin consultar; mutación (no GET/HEAD/OPTIONS) con la agencia en Modo Solo Lectura (`isAgencyReadOnly`) → **402** `SUBSCRIPTION_READ_ONLY`, salvo `READ_ONLY_ALLOWED_ROUTES` en `app.ts` (cambio de contraseña y marcar notificaciones). Una ruta nueva que escribe hereda el candado si usa `authenticate`.
+- `request.user = { id, agencyId, role, sessionVersion }`. El `agencyId` sale **solo** de aquí. Los roles no se comprueban (deuda aceptada, G de `../CLAUDE.md`).
 - **Rutas públicas:** declaran `config: { rateLimit: RATE_LIMITS.<x> }` (las de lectura armadas en Next usan `getClientIp`), devuelven proyecciones con lista blanca (agencia: solo `name`, `phone`, `logoPath`, `address`; nunca datos bancarios salvo el Magic Link) y, si escriben en nombre de una agencia, revisan `isAgencyReadOnly` en el servicio (como la pre-reserva).
+- **Sesión revocable por versión** (migración `0048`, `agency_users.session_version`, default 1): login y registro firman `{ id, agencyId, role, sessionVersion }`. `POST /auth/change-password` incrementa la versión en el mismo UPDATE (`.returning()`) y vuelve a poner la cookie con un JWT nuevo (opciones de `SESSION_COOKIE_OPTIONS`), así la sesión actual sigue y las demás mueren. `POST /auth/logout` no usa `authenticate`: si la cookie trae un JWT válido incrementa la versión (filtrado por id, agencia y la versión del token, así un logout repetido no suma dos veces; funciona con la agencia en Solo Lectura o inactiva); sin cookie o con token inválido o vencido responde 200 igual, y un fallo de BD se registra sin token y tampoco tumba el logout.
 - Login: correo `trim().toLowerCase()` antes de validar; correo inexistente compara contra un hash de relleno (mismo tiempo y mensaje "Credenciales inválidas").
 - Hook `onSend`: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS en producción. CORS con `resolveCorsOrigin()` y credenciales. El logger oculta tokens y `?phone=` (`redactSensitiveUrl`).
-- `buildApp({ isSessionActive, isAgencyReadOnly })` permite sustituir ambas verificaciones en pruebas.
+- `buildApp({ isSessionActive, isAgencyReadOnly })` permite sustituir ambas verificaciones en pruebas (`isSessionActive` recibe también `sessionVersion`; `sessionCookie(app, agencyId, userId, sessionVersion = 1)`).
 - **Titular del Magic Link** (`shared/security/holder-access-token.ts`): `validate` en `PENDING_REGISTRATION` solo envía `holderHint.maskedName` (`maskPersonName`), nunca `prefillData`. `POST /magic-tokens/:token/verify-holder` (`RATE_LIMITS.verifyHolder`, 8/10 min por IP + token) compara el WhatsApp con el titular `ACTIVE` de la reserva (`isSamePhone`, misma agencia; 401 `HOLDER_MISMATCH`, 409 `REGISTRATION_CLOSED`, 404 formato `validate`) y emite `holderAccessToken` sin estado (HMAC con clave derivada de `JWT_SECRET`, ligado a `bookingId` + magic token, 24 h; no es JWT, nunca abre sesión) + `prefillData`. `lookup-traveler` y `POST /bookings/public/register` exigen el header `X-Holder-Token` con `preHandler: requireHolderToken(...)` (401 `HOLDER_TOKEN_INVALID` antes de consultar). El Magic Link nunca envía `cardNumber`.
 
 ## Multi-tenant

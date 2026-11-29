@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import type { ChangePasswordBody, LoginBody, RegisterAgencyBody } from "./auth.schema.js";
 import { agencies, agencyUsers } from "../../db/schema.js";
@@ -47,13 +47,39 @@ export class AuthService {
    * admin lo desactiva a las 11:00, a las 11:01 sus peticiones responden 401. Desde el 2026-11-18
    * también se corta si la agencia está desactivada o borrada (bloqueo total por impago).
    */
-  static async isSessionActive(userId: string, agencyId: string): Promise<boolean> {
+  static async isSessionActive(
+    userId: string,
+    agencyId: string,
+    sessionVersion: number,
+  ): Promise<boolean> {
     const user = await db.query.agencyUsers.findFirst({
       where: and(eq(agencyUsers.id, userId), eq(agencyUsers.agencyId, agencyId)),
-      columns: { isActive: true },
+      columns: { isActive: true, sessionVersion: true },
       with: { agency: { columns: { isActive: true, deletedAt: true } } },
     });
-    return Boolean(user?.isActive) && isAgencyEnabled(user?.agency);
+    return (
+      Boolean(user?.isActive) &&
+      user?.sessionVersion === sessionVersion &&
+      isAgencyEnabled(user?.agency)
+    );
+  }
+
+  /**
+   * Cierra la sesión en el servidor: incrementa la versión del usuario para que el token que
+   * llegó (y cualquier anterior) deje de valer. Filtra por la versión del token, así un token ya
+   * revocado no vuelve a incrementarla. No exige usuario ni agencia activos: salir siempre se puede.
+   */
+  static async revokeSession(userId: string, agencyId: string, sessionVersion: number) {
+    await db
+      .update(agencyUsers)
+      .set({ sessionVersion: sql`${agencyUsers.sessionVersion} + 1` })
+      .where(
+        and(
+          eq(agencyUsers.id, userId),
+          eq(agencyUsers.agencyId, agencyId),
+          eq(agencyUsers.sessionVersion, sessionVersion),
+        ),
+      );
   }
 
   static async authenticate(data: LoginBody) {
@@ -67,6 +93,7 @@ export class AuthService {
         fullName: true,
         role: true,
         passwordHash: true,
+        sessionVersion: true,
       },
       with: { agency: { columns: { isActive: true, deletedAt: true } } },
     });
@@ -88,6 +115,7 @@ export class AuthService {
       email: user.email,
       fullName: user.fullName,
       role: user.role,
+      sessionVersion: user.sessionVersion,
     };
   }
 
@@ -139,6 +167,7 @@ export class AuthService {
             email: agencyUsers.email,
             fullName: agencyUsers.fullName,
             role: agencyUsers.role,
+            sessionVersion: agencyUsers.sessionVersion,
           });
         if (!user) throw new Error("No se pudo crear el usuario administrador");
 
@@ -207,15 +236,19 @@ export class AuthService {
     const salt = await bcrypt.genSalt(12);
     const newPasswordHash = await bcrypt.hash(data.newPassword, salt);
 
-    // 3. Persistir el cambio
-    await db
+    // 3. Persistir el cambio e invalidar los tokens anteriores en la misma sentencia
+    const [updated] = await db
       .update(agencyUsers)
       .set({
         passwordHash: newPasswordHash,
+        sessionVersion: sql`${agencyUsers.sessionVersion} + 1`,
         updatedAt: new Date().toISOString(),
       })
-      .where(eq(agencyUsers.id, userId));
+      .where(eq(agencyUsers.id, userId))
+      .returning({ sessionVersion: agencyUsers.sessionVersion });
+    if (!updated) throw new NotFoundError("Usuario no encontrado");
 
-    return true;
+    // Versión nueva: la ruta firma con ella el token de la sesión actual.
+    return updated.sessionVersion;
   }
 }

@@ -187,6 +187,7 @@ describe("API: CORS, encabezados, login y límite de intentos", () => {
       fullName: "Ana",
       role: "ADMIN",
       passwordHash: "hash",
+      sessionVersion: 1,
       agency: { isActive: true, deletedAt: null },
     })) as never);
 

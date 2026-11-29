@@ -19,7 +19,11 @@ export type TestApp = Awaited<ReturnType<typeof buildApp>>;
  */
 export async function createTestApp(
   options: {
-    isSessionActive?: (userId: string, agencyId: string) => Promise<boolean>;
+    isSessionActive?: (
+      userId: string,
+      agencyId: string,
+      sessionVersion: number,
+    ) => Promise<boolean>;
     isAgencyReadOnly?: (agencyId: string) => Promise<boolean>;
   } = {},
 ): Promise<TestApp> {
@@ -33,8 +37,10 @@ export async function createTestApp(
 }
 
 /** Cookie de sesión válida para un operador de la agencia indicada. */
-export function sessionCookie(app: TestApp, agencyId: string, userId: string) {
-  return { token: app.jwt.sign({ id: userId, agencyId, role: "ADMIN" as const }) };
+export function sessionCookie(app: TestApp, agencyId: string, userId: string, sessionVersion = 1) {
+  return {
+    token: app.jwt.sign({ id: userId, agencyId, role: "ADMIN" as const, sessionVersion }),
+  };
 }
 
 /** Header `X-Holder-Token` válido (titular verificado) para el magic token indicado. */

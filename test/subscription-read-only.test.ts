@@ -149,14 +149,15 @@ describe("Bloqueo total: agencia desactivada", () => {
   afterEach(() => mock.restoreAll());
 
   it("isSessionActive es falso si la agencia está desactivada o borrada", async () => {
-    const row = (agency: unknown) => (async () => ({ isActive: true, agency })) as never;
+    const row = (agency: unknown) =>
+      (async () => ({ isActive: true, sessionVersion: 1, agency })) as never;
 
     mock.method(db.query.agencyUsers, "findFirst", row({ isActive: true, deletedAt: null }));
-    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A), true);
+    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A, 1), true);
 
     mock.restoreAll();
     mock.method(db.query.agencyUsers, "findFirst", row({ isActive: false, deletedAt: null }));
-    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A), false);
+    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A, 1), false);
 
     mock.restoreAll();
     mock.method(
@@ -164,11 +165,11 @@ describe("Bloqueo total: agencia desactivada", () => {
       "findFirst",
       row({ isActive: true, deletedAt: "2026-11-18" }),
     );
-    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A), false);
+    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A, 1), false);
 
     mock.restoreAll();
     mock.method(db.query.agencyUsers, "findFirst", row(null));
-    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A), false);
+    assert.equal(await AuthService.isSessionActive(USER_A, AGENCY_A, 1), false);
   });
 
   it("el login de una agencia desactivada responde como credenciales inválidas", async () => {

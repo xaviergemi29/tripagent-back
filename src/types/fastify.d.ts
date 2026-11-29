@@ -16,11 +16,13 @@ declare module "@fastify/jwt" {
       id: string;
       agencyId: string;
       role: "ADMIN" | "SALES" | "GUIDE";
+      sessionVersion: number;
     };
     user: {
       id: string;
       agencyId: string;
       role: "ADMIN" | "SALES" | "GUIDE";
+      sessionVersion: number;
     };
   }
 }

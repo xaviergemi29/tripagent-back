@@ -187,7 +187,12 @@ describe("POST /api/agencies/subscription/cancel y /reactivate", () => {
   afterEach(() => mock.restoreAll());
 
   const salesCookie = () => ({
-    token: app.jwt.sign({ id: USER_A, agencyId: AGENCY_A, role: "SALES" as const }),
+    token: app.jwt.sign({
+      id: USER_A,
+      agencyId: AGENCY_A,
+      role: "SALES" as const,
+      sessionVersion: 1,
+    }),
   });
 
   it("sin sesión responde 401", async () => {
