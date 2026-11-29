@@ -22,6 +22,17 @@ export class BusinessRuleError extends Error {
   }
 }
 
+/** La petición está autenticada pero no puede hacer esta operación → 403, con `code` en la respuesta. */
+export class ForbiddenError extends Error {
+  constructor(
+    message: string,
+    public readonly code?: string,
+  ) {
+    super(message);
+    this.name = "ForbiddenError";
+  }
+}
+
 /**
  * La operación choca con el estado actual del recurso → 409. `code` (opcional) viaja en la respuesta
  * para que el cliente decida qué mostrar sin comparar el texto.

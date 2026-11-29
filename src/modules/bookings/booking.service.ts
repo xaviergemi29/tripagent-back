@@ -32,8 +32,13 @@ import {
 import {
   BusinessRuleError,
   ConflictError,
+  ForbiddenError,
   NotFoundError,
 } from "../../shared/errors/domain-errors.js";
+import {
+  HOLDER_PHONE_MISMATCH_CODE,
+  HOLDER_PHONE_MISMATCH_MESSAGE,
+} from "../../shared/security/holder-access-token.js";
 import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
 import { BookingLedgerService } from "./booking-ledger.service.js";
@@ -116,7 +121,6 @@ export class BookingService {
                   bankName: true,
                   accountHolder: true,
                   clabeNumber: true,
-                  cardNumber: true,
                 },
                 orderBy: (account, { asc }) => [asc(account.position), asc(account.id)],
               },
@@ -144,6 +148,16 @@ export class BookingService {
         throw new ConflictError(
           "Esta reserva ya fue registrada. Si necesitas cambiar algún dato, contacta a tu agencia.",
         );
+      }
+
+      // El WhatsApp del titular es el que se verificó con `X-Holder-Token` (decisión del usuario,
+      // 2026-11-29): el token liga la reserva, y el número enviado debe ser el del titular guardado.
+      const verifiedHolder = await tx.query.travelers.findFirst({
+        where: and(eq(travelers.id, existingBooking.travelerId), eq(travelers.agencyId, agencyId)),
+        columns: { whatsappPhone: true },
+      });
+      if (!isSamePhone(payload.mainClient.whatsappPhone, verifiedHolder?.whatsappPhone)) {
+        throw new ForbiddenError(HOLDER_PHONE_MISMATCH_MESSAGE, HOLDER_PHONE_MISMATCH_CODE);
       }
 
       // 3. Enriquecer al Titular (Find-or-Update)
@@ -356,7 +370,6 @@ export class BookingService {
           bankName: account.bankName,
           accountHolder: account.accountHolder,
           clabeNumber: account.clabeNumber,
-          cardNumber: account.cardNumber ?? null,
         })),
         acceptsCreditCard: tour.acceptsCreditCard,
         message: "Registro completado con éxito.",

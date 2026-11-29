@@ -270,7 +270,8 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
     assert.ok(!res.body.includes("1985-04-02"));
   });
 
-  it("comprobante PDF: la agencia trae logo, colores de marca, correo y cuentas con tarjeta", async () => {
+  // OBS-030: el número de tarjeta guardado nunca llega al Magic Link (solo banco, titular y CLABE).
+  it("comprobante PDF: la agencia trae logo, colores de marca, correo y cuentas sin tarjeta", async () => {
     const token = magicTokenWith("CONFIRMED", "PARTIAL", 4500);
     token.tour.agency.bankAccounts[0]!.cardNumber = "4152313412345678";
     Object.assign(token.tour.agency, {
@@ -284,7 +285,8 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
     const { agency } = res.json().data;
 
     assert.equal(agency.email, "hola@viajesxalapa.mx");
-    assert.equal(agency.bankAccounts[0].cardNumber, "4152313412345678");
+    assert.equal("cardNumber" in agency.bankAccounts[0], false);
+    assert.ok(!res.body.includes("4152313412345678"));
     assert.equal(agency.logoPath, "/uploads/logos/agency-a-1.png");
     assert.equal(agency.primaryColor, "#059669");
     assert.equal(agency.secondaryColor, "#047857");
@@ -315,6 +317,9 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
     return token;
   };
   const LEGACY_KEYS = ["bankName", "accountHolder", "clabeNumber", "cardNumber"];
+  /** Lo que llega al cliente: cada cuenta sin `cardNumber` (OBS-030). */
+  const withoutCard = (accounts: Array<Record<string, unknown>>) =>
+    accounts.map(({ cardNumber: _card, ...account }) => account);
 
   for (const accounts of [[], [BBVA], [BBVA, SANTANDER]]) {
     it(`PENDING_PAYMENT: booking.bankAccounts con ${accounts.length} cuenta(s), sin campos sueltos`, async () => {
@@ -325,7 +330,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
       const { flowState, data } = res.json();
 
       assert.equal(flowState, "PENDING_PAYMENT");
-      assert.deepEqual(data.booking.bankAccounts, accounts);
+      assert.deepEqual(data.booking.bankAccounts, withoutCard(accounts));
       for (const key of LEGACY_KEYS) assert.equal(key in data.booking, false, key);
     });
 
@@ -340,7 +345,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
         const res = await app.inject({ method: "GET", url: "/api/magic-tokens/tok/validate" });
         const { agency } = res.json().data;
 
-        assert.deepEqual(agency.bankAccounts, accounts);
+        assert.deepEqual(agency.bankAccounts, withoutCard(accounts));
         for (const key of LEGACY_KEYS) assert.equal(key in agency, false, key);
       });
     }
@@ -354,7 +359,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
 
     const res = await app.inject({ method: "GET", url: "/api/magic-tokens/tok/validate" });
 
-    assert.deepEqual(res.json().data.booking.bankAccounts, [SANTANDER]);
+    assert.deepEqual(res.json().data.booking.bankAccounts, withoutCard([SANTANDER]));
     assert.ok(!res.body.includes("secreto-id"));
     // La consulta pide solo las columnas públicas de cada cuenta, en la misma consulta (sin N+1).
     const query = find.mock.calls[0]!.arguments[0] as unknown as {
@@ -364,7 +369,6 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
       bankName: true,
       accountHolder: true,
       clabeNumber: true,
-      cardNumber: true,
     });
   });
 
@@ -483,6 +487,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
         name: "Viajes Xalapa",
         logoPath: "/uploads/logos/agency-a-1.png",
         phone: "2281234567",
+        phoneCountry: null,
         // Domicilio del responsable para el aviso de privacidad simplificado (2026-11-22).
         address: null,
       });
@@ -650,7 +655,7 @@ describe("Magic Link: solo muestra a los pasajeros vigentes (ACTIVE)", () => {
     assert.equal(data.groupSize, 1);
   });
 
-  it("PENDING_REGISTRATION: prefill con el titular vigente (transferido), no con uno cancelado", async () => {
+  it("PENDING_REGISTRATION: nombre enmascarado del titular vigente, sin prefill ni datos personales", async () => {
     // Fila cancelada marcada como titular primero: el prefill no debe tomarla.
     const staleTitular = {
       ...titular,
@@ -666,10 +671,12 @@ describe("Magic Link: solo muestra a los pasajeros vigentes (ACTIVE)", () => {
     ).json();
 
     assert.equal(flowState, "PENDING_REGISTRATION");
-    assert.equal(data.prefillData.fullName, "Carlos Ruiz");
-    assert.equal(data.prefillData.email, "carlos@correo.mx");
-    assert.equal(data.prefillData.whatsappPhone, "+522281112233");
-    assert.equal(data.prefillData.boardingPoint, "Plaza (06:00)");
+    assert.deepEqual(data.holderHint, { maskedName: "Ca**** Ru**" });
+    assert.equal("prefillData" in data, false);
+    const body = JSON.stringify(data);
+    for (const secret of ["Carlos", "carlos@correo.mx", "2281112233", "Ana Torres"]) {
+      assert.ok(!body.includes(secret), `PENDING_REGISTRATION expone "${secret}"`);
+    }
   });
 });
 

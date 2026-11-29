@@ -48,6 +48,7 @@ import {
   BusinessRuleError,
   CapacityExceededError,
   ConflictError,
+  ForbiddenError,
   NotFoundError,
   StaffSeatsExceedCapacityError,
 } from "./shared/errors/domain-errors.js";
@@ -220,6 +221,9 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
     if (error instanceof BusinessRuleError) {
       return reply.status(400).send({ error: error.message });
     }
+    if (error instanceof ForbiddenError) {
+      return reply.status(403).send({ error: error.message, code: error.code });
+    }
     const statusCode = (error as { statusCode?: number }).statusCode;
     if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
       return defaultErrorHandler.call(this, error, request, reply);
@@ -239,7 +243,8 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
     origin: corsOrigin,
     credentials: true, // Vital para el manejo de sesiones con httpOnly cookies
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "Accept"],
+    // `X-Holder-Token`: token del titular verificado del Magic Link (registro y autocompletar).
+    allowedHeaders: ["Content-Type", "Authorization", "Accept", "X-Holder-Token"],
   });
 
   // 3. REGISTRO DE MÓDULOS (Rutas)

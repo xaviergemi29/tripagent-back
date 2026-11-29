@@ -15,6 +15,7 @@ import {
 } from "./booking.schema.js";
 import { BookingService } from "./booking.service.js";
 import { RATE_LIMITS } from "../../shared/security/rate-limits.js";
+import { requireHolderToken } from "../../shared/security/holder-access-token.js";
 import { getErrorCode } from "../../shared/utils/db-error.util.js";
 
 /**
@@ -28,12 +29,14 @@ import { getErrorCode } from "../../shared/utils/db-error.util.js";
 export async function bookingRoutes(app: FastifyInstance) {
   const server = app.withTypeProvider<ZodTypeProvider>();
 
-  // Registro del grupo desde el Magic Link (público: lo autentica el token del cuerpo).
+  // Registro del grupo desde el Magic Link (público: lo autentican el token del cuerpo y el token
+  // del titular verificado, header `X-Holder-Token`; sin él, 401 antes de consultar o escribir).
   server.post(
     "/public/register",
     {
       config: { rateLimit: RATE_LIMITS.publicRegister },
       schema: { body: publicRegisterBodySchema },
+      preHandler: requireHolderToken((request) => (request.body as { token: string }).token),
     },
     async (request, reply) => {
       const booking = await BookingService.processGroupBooking(request.body);

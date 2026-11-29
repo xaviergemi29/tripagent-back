@@ -1,9 +1,18 @@
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { MagicTokenService } from "./magic-token.service.js";
-import { lookupTravelerQuerySchema, validateTokenParamsSchema } from "./magic-token.schema.js";
+import {
+  lookupTravelerQuerySchema,
+  validateTokenParamsSchema,
+  verifyHolderBodySchema,
+} from "./magic-token.schema.js";
 import { TravelerService } from "../travelers/travelers.service.js";
 import { RATE_LIMITS } from "../../shared/security/rate-limits.js";
+import {
+  HOLDER_MISMATCH_CODE,
+  HOLDER_MISMATCH_MESSAGE,
+  requireHolderToken,
+} from "../../shared/security/holder-access-token.js";
 
 /** Magic Link (público: lo autentica el token de la URL). Prefijo: /api/magic-tokens. */
 export async function magicTokensRoutes(app: FastifyInstance) {
@@ -40,14 +49,51 @@ export async function magicTokensRoutes(app: FastifyInstance) {
   );
 
   /**
-   * Autocompletar del formulario de registro por WhatsApp (sin notas médicas). Solo responde
-   * mientras la reserva del token espera el registro del grupo (ver `findRegistrationContext`).
+   * Verificación del titular: su WhatsApp debe coincidir con el de la reserva del token. 200 con el
+   * token del titular (header `X-Holder-Token`, 24 h) y los datos para prellenar; 401
+   * `HOLDER_MISMATCH` sin revelar el número; 409 `REGISTRATION_CLOSED` (manejador global); 404 con
+   * el formato de `validate`.
+   */
+  server.post(
+    "/:token/verify-holder",
+    {
+      config: { rateLimit: RATE_LIMITS.verifyHolder },
+      schema: { params: validateTokenParamsSchema, body: verifyHolderBodySchema },
+    },
+    async (request, reply) => {
+      const result = await MagicTokenService.verifyHolder(
+        request.params.token,
+        request.body.whatsappPhone,
+      );
+      if (result.status === "NOT_FOUND") {
+        return reply.status(404).send({ isValid: false, error: { code: "NOT_FOUND" } });
+      }
+      if (result.status === "MISMATCH") {
+        return reply
+          .status(401)
+          .send({ error: HOLDER_MISMATCH_MESSAGE, code: HOLDER_MISMATCH_CODE });
+      }
+      return reply.status(200).send({
+        data: {
+          holderAccessToken: result.holderAccessToken,
+          expiresAt: result.expiresAt,
+          prefillData: result.prefillData,
+        },
+      });
+    },
+  );
+
+  /**
+   * Autocompletar del formulario de registro por WhatsApp (sin notas médicas). Exige el token del
+   * titular (`X-Holder-Token`, OBS-029) y solo responde mientras la reserva del token espera el
+   * registro del grupo (ver `findRegistrationContext`).
    */
   server.get(
     "/:token/lookup-traveler",
     {
       config: { rateLimit: RATE_LIMITS.lookupTraveler },
       schema: { params: validateTokenParamsSchema, querystring: lookupTravelerQuerySchema },
+      preHandler: requireHolderToken((request) => (request.params as { token: string }).token),
     },
     async (request, reply) => {
       const context = await MagicTokenService.findRegistrationContext(request.params.token);

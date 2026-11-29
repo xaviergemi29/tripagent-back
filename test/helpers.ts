@@ -1,6 +1,10 @@
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { buildApp } from "../src/app.js";
+import {
+  HOLDER_TOKEN_HEADER,
+  createHolderAccessToken,
+} from "../src/shared/security/holder-access-token.js";
 
 export const AGENCY_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 export const AGENCY_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -31,6 +35,13 @@ export async function createTestApp(
 /** Cookie de sesión válida para un operador de la agencia indicada. */
 export function sessionCookie(app: TestApp, agencyId: string, userId: string) {
   return { token: app.jwt.sign({ id: userId, agencyId, role: "ADMIN" as const }) };
+}
+
+/** Header `X-Holder-Token` válido (titular verificado) para el magic token indicado. */
+export function holderHeaders(magicToken: string, bookingId = "booking-de-prueba") {
+  return {
+    [HOLDER_TOKEN_HEADER]: createHolderAccessToken(bookingId, magicToken).holderAccessToken,
+  };
 }
 
 const dialect = new PgDialect();

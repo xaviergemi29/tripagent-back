@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import { db } from "../src/db/index.js";
 import { BookingService } from "../src/modules/bookings/booking.service.js";
 import { fillEmptyTravelerFields } from "../src/shared/utils/traveler-merge.util.js";
-import { AGENCY_A, USER_A, chain, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
+import {
+  AGENCY_A,
+  USER_A,
+  chain,
+  createTestApp,
+  holderHeaders,
+  sessionCookie,
+  type TestApp,
+} from "./helpers.js";
 
 // Correo opcional (2026-11-25) en el registro del Magic Link y en "Editar viajero": ausente, null,
 // "" o "N/A" → null; con texto, formato válido (400 si no). Un correo vacío no borra el guardado.
@@ -47,6 +55,7 @@ describe("Correo opcional del viajero", () => {
     app.inject({
       method: "POST",
       url: "/api/bookings/public/register",
+      headers: holderHeaders("tok"),
       payload: {
         token: "tok",
         mainClient: holder,

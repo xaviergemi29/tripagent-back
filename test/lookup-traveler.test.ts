@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { MagicTokenService } from "../src/modules/magic-tokens/magic-token.service.js";
 import { TravelerService } from "../src/modules/travelers/travelers.service.js";
 import { db } from "../src/db/index.js";
-import { AGENCY_A, createTestApp, type TestApp } from "./helpers.js";
+import { AGENCY_A, createTestApp, holderHeaders, type TestApp } from "./helpers.js";
 
 // Fila completa del viajero tal como la devuelve la base de datos.
 const travelerRow = {
@@ -47,7 +47,11 @@ describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
       (async () => travelerRow) as never,
     );
 
-    const res = await app.inject({ method: "GET", url: lookupUrl() });
+    const res = await app.inject({
+      method: "GET",
+      url: lookupUrl(),
+      headers: holderHeaders("token-de-prueba"),
+    });
 
     assert.equal(res.statusCode, 200);
     assert.deepEqual(res.json(), {
@@ -66,7 +70,11 @@ describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
     mock.method(MagicTokenService, "findRegistrationContext", (async () => validToken) as never);
     mock.method(TravelerService, "findSingleTravelerByPhone", (async () => travelerRow) as never);
 
-    const res = await app.inject({ method: "GET", url: lookupUrl() });
+    const res = await app.inject({
+      method: "GET",
+      url: lookupUrl(),
+      headers: holderHeaders("token-de-prueba"),
+    });
 
     for (const secret of [
       travelerRow.medicalNotes,
@@ -82,7 +90,11 @@ describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
     mock.method(MagicTokenService, "findRegistrationContext", (async () => validToken) as never);
     mock.method(TravelerService, "findSingleTravelerByPhone", (async () => undefined) as never);
 
-    const res = await app.inject({ method: "GET", url: lookupUrl("5500000000") });
+    const res = await app.inject({
+      method: "GET",
+      url: lookupUrl("5500000000"),
+      headers: holderHeaders("token-de-prueba"),
+    });
 
     assert.equal(res.statusCode, 404);
   });
@@ -95,7 +107,11 @@ describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
       (async () => travelerRow) as never,
     );
 
-    const res = await app.inject({ method: "GET", url: lookupUrl() });
+    const res = await app.inject({
+      method: "GET",
+      url: lookupUrl(),
+      headers: holderHeaders("token-de-prueba"),
+    });
 
     assert.equal(res.statusCode, 400);
     assert.equal(find.mock.callCount(), 0);
@@ -126,7 +142,11 @@ describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
           (async () => travelerRow) as never,
         );
 
-        const res = await app.inject({ method: "GET", url: lookupUrl() });
+        const res = await app.inject({
+          method: "GET",
+          url: lookupUrl(),
+          headers: holderHeaders("token-de-prueba"),
+        });
 
         assert.equal(res.statusCode, 400);
         assert.equal(find.mock.callCount(), 0);

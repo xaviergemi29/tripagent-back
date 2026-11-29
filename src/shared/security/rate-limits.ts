@@ -35,6 +35,19 @@ export const RATE_LIMITS = {
   preBooking: { max: 10, timeWindow: 60 * MINUTE },
   /** Registro del grupo desde el Magic Link. */
   publicRegister: { max: 20, timeWindow: 60 * MINUTE },
+  /**
+   * Verificación del titular del Magic Link (adivinar su WhatsApp): 8 cada 10 min por IP del
+   * visitante + token, así un enlace reenviado no se prueba por fuerza bruta desde una misma red.
+   */
+  verifyHolder: {
+    max: 8,
+    timeWindow: 10 * MINUTE,
+    keyGenerator: (request: FastifyRequest) => {
+      const params = request.params as { token?: unknown } | undefined;
+      const token = typeof params?.token === "string" ? params.token : "";
+      return `${getClientIp(request)}|${token}`;
+    },
+  },
   /** Búsqueda de viajero por teléfono (enumeración de clientes de la agencia). */
   lookupTraveler: { max: 20, timeWindow: 10 * MINUTE },
   /**

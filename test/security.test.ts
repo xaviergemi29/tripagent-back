@@ -16,6 +16,7 @@ import {
   USER_A,
   chain,
   createTestApp,
+  holderHeaders,
   rowMatches,
   sessionCookie,
   type TestApp,
@@ -336,6 +337,7 @@ describe("Magic Link: el registro del grupo solo se acepta una vez", () => {
       const res = await app.inject({
         method: "POST",
         url: "/api/bookings/public/register",
+        headers: holderHeaders("tok"),
         payload,
       });
 

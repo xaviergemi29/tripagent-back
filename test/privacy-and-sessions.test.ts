@@ -3,7 +3,15 @@ import assert from "node:assert/strict";
 import { getTableName, type Table } from "drizzle-orm";
 import { db } from "../src/db/index.js";
 import { fillEmptyTravelerFields } from "../src/shared/utils/traveler-merge.util.js";
-import { AGENCY_A, USER_A, chain, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
+import {
+  AGENCY_A,
+  USER_A,
+  chain,
+  createTestApp,
+  holderHeaders,
+  sessionCookie,
+  type TestApp,
+} from "./helpers.js";
 
 // Decisiones del PM (2026-11-14):
 // A1. Casilla obligatoria "Acepto el aviso de privacidad" (LFPDPPP), con fecha de aceptación.
@@ -77,6 +85,8 @@ describe("A1 y A2. Registro público del Magic Link", () => {
       bookingStatus?: string;
       titularBirthDate?: string | null;
       bankAccounts?: unknown[];
+      // WhatsApp guardado del titular (el verificado con X-Holder-Token); por defecto el del payload.
+      holderPhone?: string | null;
     } = {},
   ) {
     const updates: { table: string; values: Record<string, unknown> }[] = [];
@@ -118,6 +128,7 @@ describe("A1 y A2. Registro público del Magic Link", () => {
           findFirst: async () => ({
             id: "titular-1",
             fullName: "Ana Torres",
+            whatsappPhone: opts.holderPhone === undefined ? "+522281234567" : opts.holderPhone,
             email: "ana@correo.mx",
             emergencyContactName: null,
             emergencyContactPhone: null,
@@ -146,7 +157,12 @@ describe("A1 y A2. Registro público del Magic Link", () => {
   }
 
   const register = (body: Record<string, unknown>) =>
-    app.inject({ method: "POST", url: "/api/bookings/public/register", payload: body });
+    app.inject({
+      method: "POST",
+      url: "/api/bookings/public/register",
+      headers: holderHeaders(String(body.token)),
+      payload: body,
+    });
 
   it("titular ya registrado con fecha guardada de menor de edad → 400 sin escribir", async () => {
     const today = new Date().toISOString().slice(0, 10);
@@ -187,20 +203,21 @@ describe("A1 y A2. Registro público del Magic Link", () => {
     assert.ok(bookingUpdate, "la reserva guarda privacyNoticeAcceptedAt");
   });
 
-  it("la respuesta trae las cuentas bancarias de la agencia (bankAccounts), sin campos sueltos", async () => {
+  it("la respuesta trae las cuentas bancarias de la agencia (bankAccounts) sin tarjeta ni campos sueltos", async () => {
     const account = {
       bankName: "BBVA",
       accountHolder: "Viajes Xalapa SA",
       clabeNumber: "012180015549201823",
-      cardNumber: null,
     };
-    fakeRegistration({ bankAccounts: [account] });
+    fakeRegistration({ bankAccounts: [{ ...account, cardNumber: "4152313412345678" }] });
 
     const res = await register({ ...payload, privacyNoticeAccepted: true });
 
     assert.equal(res.statusCode, 201);
     const data = res.json();
+    // OBS-030: el número de tarjeta no llega al Magic Link.
     assert.deepEqual(data.bankAccounts, [account]);
+    assert.ok(!res.body.includes("4152313412345678"));
     for (const key of ["bankName", "accountHolder", "clabeNumber"]) {
       assert.equal(key in data, false, key);
     }
@@ -220,6 +237,29 @@ describe("A1 y A2. Registro público del Magic Link", () => {
     // El nombre que capturó el titular en el formulario (foto del momento).
     assert.equal(notification.travelerName, "Nombre Distinto");
     assert.equal(notification.seatsCount, 1);
+  });
+
+  it("WhatsApp del titular distinto al verificado → 403 HOLDER_PHONE_MISMATCH sin escribir", async () => {
+    const { inserts, updates } = fakeRegistration({ holderPhone: "+522289998877" });
+
+    const res = await register({ ...payload, privacyNoticeAccepted: true });
+
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.json().code, "HOLDER_PHONE_MISMATCH");
+    assert.equal(inserts.length, 0);
+    assert.equal(updates.length, 0);
+  });
+
+  it("el mismo número en 10 dígitos (registro anterior) y en E.164 cuenta como el verificado", async () => {
+    fakeRegistration({ holderPhone: "2281234567" });
+
+    const res = await register({
+      ...payload,
+      mainClient: { ...payload.mainClient, whatsappPhone: "+522281234567" },
+      privacyNoticeAccepted: true,
+    });
+
+    assert.equal(res.statusCode, 201);
   });
 
   it("si el registro se rechaza (reserva ya registrada → 409) no se crea el aviso", async () => {

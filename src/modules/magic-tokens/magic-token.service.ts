@@ -2,6 +2,11 @@ import { isMinorPassenger } from "../../shared/utils/mexico-date.util.js";
 import { eq } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { magicTokens } from "../../db/schema.js";
+import { ConflictError } from "../../shared/errors/domain-errors.js";
+import { CONFLICT_CODE } from "../../shared/constants/domain.constants.js";
+import { isSamePhone } from "../../shared/utils/phone.util.js";
+import { createHolderAccessToken } from "../../shared/security/holder-access-token.js";
+import { maskPersonName } from "../../shared/utils/name-mask.util.js";
 import { findBoardingPoint } from "../../shared/utils/boarding-point.util.js";
 import { AgencyBrandingService } from "../agencies/agency-branding.service.js";
 import { getExpectedGroupSize, getRequiredDeposit } from "../../shared/utils/booking-rules.util.js";
@@ -30,6 +35,83 @@ export class MagicTokenService {
     return { agencyId: magicToken.agencyId };
   }
 
+  /**
+   * Verificación del titular del Magic Link (`POST /:token/verify-holder`): el WhatsApp capturado
+   * debe ser el del titular de la reserva del token (E.164 y 10 dígitos anteriores, `isSamePhone`),
+   * dentro de la agencia del token. Solo mientras la reserva espera el registro (si no → 409
+   * `REGISTRATION_CLOSED`). Si coincide, emite el token del titular (24 h) y los datos para prellenar
+   * el formulario; si no, `MISMATCH` sin revelar el número guardado.
+   */
+  static async verifyHolder(tokenValue: string, whatsappPhone: string) {
+    const magicToken = await db.query.magicTokens.findFirst({
+      where: eq(magicTokens.token, tokenValue),
+      columns: { agencyId: true },
+      with: {
+        booking: {
+          columns: { id: true, status: true, deletedAt: true },
+          with: {
+            passengers: {
+              columns: { isTitular: true, status: true, boardingPoint: true },
+              with: {
+                traveler: {
+                  columns: {
+                    agencyId: true,
+                    deletedAt: true,
+                    fullName: true,
+                    whatsappPhone: true,
+                    whatsappCountry: true,
+                    email: true,
+                    emergencyContactName: true,
+                    emergencyContactPhone: true,
+                    emergencyContactCountry: true,
+                    birthDate: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const booking = magicToken?.booking;
+    if (!magicToken || !booking || booking.deletedAt) return { status: "NOT_FOUND" as const };
+    if (booking.status !== "AWAITING_REGISTRATION") {
+      throw new ConflictError(
+        "Esta reserva ya fue registrada. Si necesitas cambiar algún dato, contacta a tu agencia.",
+        CONFLICT_CODE.REGISTRATION_CLOSED,
+      );
+    }
+
+    const titular = booking.passengers.find((p) => p.isTitular && p.status === "ACTIVE");
+    const traveler = titular?.traveler;
+    const isHolder =
+      !!traveler?.whatsappPhone &&
+      !traveler.deletedAt &&
+      traveler.agencyId === magicToken.agencyId &&
+      isSamePhone(traveler.whatsappPhone, whatsappPhone);
+    if (!titular || !traveler || !isHolder) return { status: "MISMATCH" as const };
+
+    const { holderAccessToken, expiresAt } = createHolderAccessToken(booking.id, tokenValue);
+    return {
+      status: "VERIFIED" as const,
+      holderAccessToken,
+      expiresAt,
+      prefillData: {
+        fullName: traveler.fullName || "",
+        // E.164 (o 10 dígitos de registros anteriores) + país; país nulo = sin confirmar.
+        whatsappPhone: traveler.whatsappPhone || "",
+        whatsappCountry: traveler.whatsappCountry ?? null,
+        email: traveler.email || "",
+        emergencyContactName: traveler.emergencyContactName || "",
+        emergencyContactPhone: traveler.emergencyContactPhone || "",
+        emergencyContactCountry: traveler.emergencyContactCountry ?? null,
+        birthDate: traveler.birthDate || "",
+        boardingPoint: titular.boardingPoint || "",
+      },
+    };
+  }
+
   static async validate(tokenValue: string) {
     // 1. Aseguramos traer la data necesaria desde Drizzle
     const magicToken = await db.query.magicTokens.findFirst({
@@ -43,6 +125,7 @@ export class MagicTokenService {
                 id: true,
                 name: true,
                 phone: true,
+                phoneCountry: true,
                 email: true,
                 address: true,
                 policies: true,
@@ -57,7 +140,6 @@ export class MagicTokenService {
                     bankName: true,
                     accountHolder: true,
                     clabeNumber: true,
-                    cardNumber: true,
                   },
                   orderBy: (account, { asc }) => [asc(account.position), asc(account.id)],
                 },
@@ -135,8 +217,7 @@ export class MagicTokenService {
     let payloadData = {};
 
     if (flowState === "PENDING_REGISTRATION") {
-      const titularPassenger = activePassengers.find((p) => p.isTitular);
-      const traveler = titularPassenger?.traveler;
+      const titularName = activePassengers.find((p) => p.isTitular)?.traveler.fullName ?? "";
 
       // Props exactas para <TourRegistrationView />
       payloadData = {
@@ -158,21 +239,9 @@ export class MagicTokenService {
         // Políticas generales de la agencia (texto plano, regla 17): el modal "Políticas de Viaje y
         // Aviso de Privacidad" las muestra junto a la casilla obligatoria del registro.
         agencyPolicies: agency.policies?.trim() || null,
-        prefillData: traveler
-          ? {
-              fullName: traveler.fullName || "",
-              // E.164 (o 10 dígitos de registros anteriores) + país; país nulo = sin confirmar.
-              whatsappPhone: traveler.whatsappPhone || "",
-              whatsappCountry: traveler.whatsappCountry ?? null,
-              email: traveler.email || "",
-              emergencyContactName: traveler.emergencyContactName || "",
-              emergencyContactPhone: traveler.emergencyContactPhone || "",
-              emergencyContactCountry: traveler.emergencyContactCountry ?? null,
-              birthDate: traveler.birthDate || "",
-              // Si el pasajero ya tenía un punto de abordaje asignado en la BD
-              boardingPoint: titularPassenger?.boardingPoint || "",
-            }
-          : null,
+        // Sin datos personales antes de verificar el WhatsApp del titular: solo su nombre enmascarado.
+        // Los datos para prellenar llegan con `POST /magic-tokens/:token/verify-holder`.
+        holderHint: { maskedName: maskPersonName(titularName) },
       };
     } else if (flowState === "PARTIAL_PAYMENT" || flowState === "PAID") {
       payloadData = {
@@ -263,7 +332,6 @@ export class MagicTokenService {
             bankName: account.bankName,
             accountHolder: account.accountHolder,
             clabeNumber: account.clabeNumber,
-            cardNumber: account.cardNumber ?? null,
           })),
           policies: agency.policies ?? null,
           // Identidad visual para el comprobante PDF (logo físico + colores de agency_branding).
@@ -314,12 +382,11 @@ export class MagicTokenService {
               )
             : null,
           acceptsBankTransfer: tour.acceptsBankTransfer,
-          // Cuentas para transferencias, cada una con su tarjeta opcional ("Métodos y opciones de pago").
+          // Cuentas para transferencias ("Métodos y opciones de pago"); sin número de tarjeta (OBS-030).
           bankAccounts: agency.bankAccounts.map((account) => ({
             bankName: account.bankName,
             accountHolder: account.accountHolder,
             clabeNumber: account.clabeNumber,
-            cardNumber: account.cardNumber ?? null,
           })),
           acceptsCreditCard: tour.acceptsCreditCard,
           acceptsCash: tour.acceptsCash,
@@ -400,6 +467,8 @@ export class MagicTokenService {
           name: agency.name,
           logoPath: agency.logoPath ?? null,
           phone: agency.phone ?? null,
+          // País del WhatsApp de la agencia (país inicial del campo de verificación del titular).
+          phoneCountry: agency.phoneCountry ?? null,
           // Domicilio del responsable para el aviso de privacidad simplificado (LFPDPPP arts. 15-16).
           address: agency.address ?? null,
         },

@@ -47,6 +47,7 @@ export const CONFLICT_CODES = [
   "BOOKINGS_CLOSED",
   "ALREADY_BOOKED",
   "STAFF_SEATS_EXCEED_CAPACITY",
+  "REGISTRATION_CLOSED",
 ] as const;
 export type ConflictCode = (typeof CONFLICT_CODES)[number];
 
@@ -64,6 +65,8 @@ export const CONFLICT_CODE = {
    * `releasableSeatLabels`.
    */
   STAFF_SEATS_EXCEED_CAPACITY: "STAFF_SEATS_EXCEED_CAPACITY",
+  /** La reserva del Magic Link ya no espera el registro del grupo (verificación del titular). */
+  REGISTRATION_CLOSED: "REGISTRATION_CLOSED",
 } as const satisfies Record<string, ConflictCode>;
 
 // Tipo de notificación in-app (2026-11-22). Solo las generan acciones públicas del viajero: la

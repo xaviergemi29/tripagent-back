@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { phoneSchema } from "../../shared/schemas/phone.schema.js";
+import {
+  phoneCountrySchema,
+  phoneSchema,
+  refinePhoneCountry,
+} from "../../shared/schemas/phone.schema.js";
 
 // Los tokens son 32 caracteres hex (UUID sin guiones); el límite evita consultas con basura enorme.
 export const validateTokenParamsSchema = z.object({
@@ -10,3 +14,13 @@ export const lookupTravelerQuerySchema = z.object({
   // E.164 (front actual; el "+" llega codificado como %2B) o 10 dígitos de clientes anteriores.
   phone: phoneSchema,
 });
+
+/** Verificación del titular: su WhatsApp (E.164 o 10 dígitos anteriores) y, opcional, el país. */
+export const verifyHolderBodySchema = z
+  .object({
+    whatsappPhone: phoneSchema,
+    whatsappCountry: phoneCountrySchema,
+  })
+  .superRefine((body, ctx) =>
+    refinePhoneCountry(ctx, body.whatsappPhone, body.whatsappCountry, "whatsappPhone"),
+  );
