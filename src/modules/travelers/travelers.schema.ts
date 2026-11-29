@@ -11,6 +11,17 @@ export const getTravelerByIdParamsSchema = z.object({
   travelerId: z.uuid("El ID del viajero debe ser un UUID válido"),
 });
 
+/**
+ * Correo opcional del viajero (registro del Magic Link y "Editar viajero"; 2026-11-25): ausente →
+ * sin cambio; `null`, "" o el marcador anterior "N/A" de los menores → `null`; con texto, se recorta
+ * y debe tener formato de correo.
+ */
+export const optionalEmailSchema = z.preprocess((val) => {
+  if (typeof val !== "string") return val;
+  const text = val.trim();
+  return text === "" || text.toUpperCase() === "N/A" ? null : text;
+}, z.email("Correo electrónico inválido").max(255).nullable().optional());
+
 export const baseTravelerSchema = z.object({
   fullName: z
     .string()
@@ -23,7 +34,7 @@ export const baseTravelerSchema = z.object({
   whatsappPhone: phoneSchema.optional(),
   whatsappCountry: phoneCountrySchema,
 
-  email: z.email("Correo electrónico inválido").max(255).optional(),
+  email: optionalEmailSchema,
 
   emergencyContactName: z.string().trim().min(3, "Nombre de emergencia requerido").max(255),
   emergencyContactPhone: phoneSchema,

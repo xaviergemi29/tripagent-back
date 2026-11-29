@@ -317,9 +317,14 @@ describe("API de plantillas y asignación desde el catálogo", () => {
             }),
           },
         },
-        // Toda lectura devuelve la misma fila: el candado del tour solo usa `id` y el conteo de
-        // bloqueos, `total`.
-        select: () => chain([{ total: otherBlocks, id: "b-1" }]),
+        // Los bloqueos de staff (`seatLabel`) son `otherBlocks` etiquetas ajenas; el candado del
+        // tour lee `staffCapacity` y las reservas, `id`.
+        select: (fields: Record<string, unknown>) =>
+          chain(
+            "seatLabel" in fields
+              ? Array.from({ length: otherBlocks }, (_, index) => ({ seatLabel: `S${index}` }))
+              : [{ id: "b-1", staffCapacity }],
+          ),
         update,
         delete: () => chain(undefined),
         insert,

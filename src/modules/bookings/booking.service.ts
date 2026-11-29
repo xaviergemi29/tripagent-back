@@ -962,7 +962,8 @@ export class BookingService {
           .update(travelers)
           .set({
             fullName: data.fullName,
-            email,
+            // Correo opcional: vacío no borra el que ya tenía el viajero (como el registro, regla 3).
+            ...(email && { email }),
             ...confirmLegacyPhone(existingTraveler, {
               whatsappPhone: whatsapp,
               whatsappCountry: data.whatsappCountry,

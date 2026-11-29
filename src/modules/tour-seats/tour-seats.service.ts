@@ -1,8 +1,8 @@
-import { eq, and, inArray, ne, isNotNull, isNull, count } from "drizzle-orm";
+import { eq, and, inArray, ne, isNotNull, isNull } from "drizzle-orm";
 import { ConflictError, NotFoundError } from "../../shared/errors/domain-errors.js";
 import { getLayoutSeats } from "../../shared/utils/vehicle-layout.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
-import { db } from "../../db/index.js";
+import { db, type DbExecutor } from "../../db/index.js";
 import {
   getExpectedGroupSize,
   getRequiredDeposit,
@@ -17,6 +17,21 @@ import {
 } from "../../db/schema.js";
 
 export class TourSeatsService {
+  /**
+   * Asientos de staff asignados en el croquis del tour (`assignedStaffSeats`, única definición):
+   * los bloqueos de `tour_blocked_seats` (todo bloqueo es de staff; cada etiqueta una vez por el
+   * índice único). El croquis no trae asientos de staff fijos (`SEAT_KINDS` solo PASSENGER), así
+   * que todos son liberables. Llamar con la fila del tour bloqueada si el resultado decide una
+   * escritura.
+   */
+  static async getStaffSeatLabels(executor: DbExecutor, tourId: string): Promise<string[]> {
+    const rows = await executor
+      .select({ seatLabel: tourBlockedSeats.seatLabel })
+      .from(tourBlockedSeats)
+      .where(eq(tourBlockedSeats.tourId, tourId));
+    return rows.map((row) => row.seatLabel);
+  }
+
   static async getTourSeats(tourId: string, agencyId: string) {
     // Multi-tenant: el tour debe pertenecer a la agencia de la sesión antes de leer su mapa.
     const tour = await db.query.tours.findFirst({
@@ -88,7 +103,6 @@ export class TourSeatsService {
           id: true,
           price: true,
           depositPerPerson: true,
-          staffCapacity: true,
           departureDateTime: true,
           returnDate: true,
           cancelledAt: true,
@@ -103,7 +117,15 @@ export class TourSeatsService {
       // Candado del tour (después de confirmar la pertenencia): los cambios de asiento de un mismo
       // tour se ejecutan uno tras otro. Sin él, dos operadores podían asignar la misma etiqueta a
       // dos pasajeros a la vez (no hay índice único por asiento) o rebasar juntos el tope de staff.
-      await tx.select({ id: tours.id }).from(tours).where(eq(tours.id, tourId)).for("update");
+      // El cupo de staff se lee con la fila ya bloqueada: `PATCH /tours/:id` bloquea la misma fila
+      // al reducirlo, así un bloqueo nunca se valida contra un cupo que otra transacción cambió.
+      const [lockedTour] = await tx
+        .select({ staffCapacity: tours.staffCapacity })
+        .from(tours)
+        .where(eq(tours.id, tourId))
+        .for("update");
+      if (!lockedTour) throw new NotFoundError("Tour no encontrado");
+      const { staffCapacity } = lockedTour;
 
       // Con vehículo asignado, la etiqueta debe ser un asiento del croquis. Liberar (AVAILABLE) se
       // permite siempre, para poder limpiar etiquetas de un croquis anterior.
@@ -117,18 +139,14 @@ export class TourSeatsService {
       // descuentan de la capacidad vendible). Así un bloqueo nunca quita un asiento físico que el
       // sistema sigue vendiendo. El croquis no trae asientos de staff fijos.
       if (payload.status === "BLOCKED") {
-        const [blocked] = await tx
-          .select({ total: count() })
-          .from(tourBlockedSeats)
-          .where(
-            and(eq(tourBlockedSeats.tourId, tourId), ne(tourBlockedSeats.seatLabel, seatLabel)),
-          );
-        const staffSeatsInUse = Number(blocked?.total ?? 0);
-        if (staffSeatsInUse >= tour.staffCapacity) {
+        const staffSeatsInUse = (await TourSeatsService.getStaffSeatLabels(tx, tourId)).filter(
+          (label) => label !== seatLabel,
+        ).length;
+        if (staffSeatsInUse >= staffCapacity) {
           throw new ConflictError(
-            tour.staffCapacity === 0
+            staffCapacity === 0
               ? "El tour no tiene lugares de staff. Aumenta «Lugares bloqueados para staff» en la configuración del tour."
-              : `Ya están ocupados los ${tour.staffCapacity} lugar(es) de staff del tour. Libera uno o aumenta los lugares de staff.`,
+              : `Ya están ocupados los ${staffCapacity} lugar(es) de staff del tour. Libera uno o aumenta los lugares de staff.`,
           );
         }
       }

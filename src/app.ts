@@ -49,6 +49,7 @@ import {
   CapacityExceededError,
   ConflictError,
   NotFoundError,
+  StaffSeatsExceedCapacityError,
 } from "./shared/errors/domain-errors.js";
 import { GENERIC_ERROR_MESSAGE } from "./shared/security/error-message.util.js";
 
@@ -207,6 +208,13 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
         // Lugares que sí quedan, para que el folleto ajuste la solicitud sin leer el mensaje.
         availableSeats:
           error instanceof CapacityExceededError ? Math.max(0, error.availableSeats) : undefined,
+        // Cupo de staff por debajo de los asientos de staff del croquis (`PATCH /tours/:id`).
+        assignedStaffSeats:
+          error instanceof StaffSeatsExceedCapacityError ? error.assignedStaffSeats : undefined,
+        requestedStaffCapacity:
+          error instanceof StaffSeatsExceedCapacityError ? error.requestedStaffCapacity : undefined,
+        releasableSeatLabels:
+          error instanceof StaffSeatsExceedCapacityError ? error.releasableSeatLabels : undefined,
       });
     }
     if (error instanceof BusinessRuleError) {

@@ -253,14 +253,22 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     assert.ok(!updates.some((u) => u.table === "booking_passengers"));
   });
 
-  it("valida el payload: titular menor, adulto sin correo y rol que no coincide", async () => {
+  it("valida el payload: titular menor, correo con formato inválido y rol que no coincide", async () => {
     fakeTransaction({ slot: titularSlot });
     assert.equal((await transfer({ ...titularPayload, isMinor: true })).statusCode, 400);
-    assert.equal((await transfer({ ...titularPayload, email: "" })).statusCode, 400);
+    assert.equal((await transfer({ ...titularPayload, email: "no-es-correo" })).statusCode, 400);
 
     fakeTransaction({ slot: companionSlot });
     const res = await transfer({ ...titularPayload, passengerId: COMPANION_ID });
     assert.equal(res.statusCode, 400);
+  });
+
+  it("adulto sin correo (opcional desde el 2026-11-25) → 200", async () => {
+    fakeTransaction({ slot: titularSlot });
+    const { email: _omitted, ...withoutEmail } = titularPayload;
+    assert.equal((await transfer(withoutEmail)).statusCode, 200);
+    fakeTransaction({ slot: titularSlot });
+    assert.equal((await transfer({ ...titularPayload, email: "" })).statusCode, 200);
   });
 
   it("una reserva de otra agencia → 404", async () => {

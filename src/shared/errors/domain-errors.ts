@@ -46,3 +46,26 @@ export class CapacityExceededError extends ConflictError {
     this.name = "CapacityExceededError";
   }
 }
+
+const pluralSeats = (count: number, singular: string, plural: string): string =>
+  `${count} ${count === 1 ? singular : plural}`;
+
+/**
+ * El cupo de staff pedido (`requestedStaffCapacity`) queda por debajo de los asientos de staff
+ * asignados en el croquis → 409. `releasableSeatLabels` = bloqueos de staff que el operador puede
+ * liberar con `releaseStaffSeats` en el mismo `PATCH /tours/:id`.
+ */
+export class StaffSeatsExceedCapacityError extends ConflictError {
+  constructor(
+    public readonly assignedStaffSeats: number,
+    public readonly requestedStaffCapacity: number,
+    public readonly releasableSeatLabels: string[],
+  ) {
+    const toRelease = assignedStaffSeats - requestedStaffCapacity;
+    super(
+      `No puedes reducir los lugares de staff a ${requestedStaffCapacity} porque actualmente hay ${pluralSeats(assignedStaffSeats, "asiento asignado", "asientos asignados")} en el croquis del autobús. Libera primero ${pluralSeats(toRelease, "asiento", "asientos")} de staff en el mapa antes de reducir el cupo.`,
+      CONFLICT_CODE.STAFF_SEATS_EXCEED_CAPACITY,
+    );
+    this.name = "StaffSeatsExceedCapacityError";
+  }
+}

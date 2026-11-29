@@ -534,9 +534,13 @@ describe("Ciclo de vida del tour", () => {
             }),
           },
         },
-        // 1) candado del tour (FOR UPDATE), 2) conteo de bloqueos en otras etiquetas,
+        // 1) candado del tour (FOR UPDATE), 2) bloqueos de staff en otras etiquetas,
         // 3) reservas del tour.
-        select: selectSequence([{ id: TOUR_ID }], [{ total: otherBlocks }], [{ id: BOOKING_ID }]),
+        select: selectSequence(
+          [{ id: TOUR_ID, staffCapacity }],
+          Array.from({ length: otherBlocks }, (_, index) => ({ seatLabel: `S${index}` })),
+          [{ id: BOOKING_ID }],
+        ),
         update: () => chain([]),
         delete: () => chain(undefined),
         insert,

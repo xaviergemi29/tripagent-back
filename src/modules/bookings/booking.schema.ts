@@ -41,7 +41,6 @@ const emptyToUndefined = z
 export const mainClientSchema = baseTravelerSchema
   .extend({
     whatsappPhone: phoneSchema,
-    email: z.email("Correo electrónico inválido").trim(),
     birthDate: requiredBirthDate,
     boardingPoint: z.string().min(1, "Debes seleccionar en qué punto subirás al autobús"),
   })
@@ -58,7 +57,6 @@ const companionSchema = baseTravelerSchema
     id: z.uuid("ID inválido").optional(),
     passengerType: z.enum(["ADULT", "CHILD"]).default("ADULT"),
     whatsappPhone: optionalPhoneSchema,
-    email: emptyToUndefined,
     birthDate: requiredBirthDate,
     boardingPoint: z.string().min(1, "Debes seleccionar en qué punto subirás al autobús"),
   })
@@ -70,13 +68,6 @@ const companionSchema = baseTravelerSchema
           code: "custom",
           path: ["whatsappPhone"],
           message: "El WhatsApp es obligatorio para adultos",
-        });
-      }
-      if (!data.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["email"],
-          message: "El correo electrónico es obligatorio para adultos",
         });
       }
     }
@@ -167,7 +158,8 @@ export const cancelFullBookingBodySchema = z.object({
 /**
  * Transferencia de un lugar (titular o acompañante) a otra persona.
  * `passengerId` es el `travelerId` que expone el Centro de Control por pasajero.
- * Adultos: WhatsApp (E.164 + país) y correo obligatorios. Menores: WhatsApp opcional, sin correo.
+ * Adultos: WhatsApp (E.164 + país) obligatorio y correo opcional (2026-11-25; con formato válido si se
+ * captura). Menores: WhatsApp opcional, sin correo.
  * El titular siempre es adulto (responsable financiero y dueño del Magic Link).
  */
 export const transferPassengerBodySchema = z
@@ -213,12 +205,8 @@ export const transferPassengerBodySchema = z
           message: "El WhatsApp es obligatorio para adultos",
         });
       }
-      if (!data.email || !z.email().safeParse(data.email).success) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["email"],
-          message: "El correo electrónico es obligatorio para adultos",
-        });
+      if (data.email && !z.email().safeParse(data.email).success) {
+        ctx.addIssue({ code: "custom", path: ["email"], message: "Correo electrónico inválido" });
       }
     }
   });

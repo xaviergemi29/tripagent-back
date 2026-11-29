@@ -189,6 +189,16 @@ export const createTourBodySchema = withTourRefinements(
 });
 export const updateTourBodySchema = withTourRefinements(baseTourSchema.partial()).extend({
   removeBrochure: z.boolean().optional(),
+  // Bloqueos de staff del croquis que se liberan en la misma transacción antes de validar el nuevo
+  // cupo de staff (409 STAFF_SEATS_EXCEED_CAPACITY). Solo se liberan las etiquetas listadas.
+  releaseStaffSeats: z
+    .array(z.string().trim().min(1, "La etiqueta del asiento no puede estar vacía").max(10))
+    .max(100)
+    .refine(
+      (labels) => new Set(labels).size === labels.length,
+      "No repitas asientos en releaseStaffSeats",
+    )
+    .optional(),
 });
 
 /**

@@ -42,7 +42,12 @@ export const AGENCY_BANK_ACCOUNTS_MAX = 2;
 
 // Código de un 409 que el cliente usa para decidir qué mostrar, nunca el texto del mensaje
 // (folleto "Iniciar Reserva", 2026-11-18). Espejo en el front.
-export const CONFLICT_CODES = ["CAPACITY_EXCEEDED", "BOOKINGS_CLOSED", "ALREADY_BOOKED"] as const;
+export const CONFLICT_CODES = [
+  "CAPACITY_EXCEEDED",
+  "BOOKINGS_CLOSED",
+  "ALREADY_BOOKED",
+  "STAFF_SEATS_EXCEED_CAPACITY",
+] as const;
 export type ConflictCode = (typeof CONFLICT_CODES)[number];
 
 /** Acceso por nombre: `new ConflictError(mensaje, CONFLICT_CODE.ALREADY_BOOKED)`. */
@@ -53,6 +58,12 @@ export const CONFLICT_CODE = {
   BOOKINGS_CLOSED: "BOOKINGS_CLOSED",
   /** El WhatsApp ya tiene una reserva activa en el tour. */
   ALREADY_BOOKED: "ALREADY_BOOKED",
+  /**
+   * El nuevo cupo de staff del tour queda por debajo de los asientos de staff bloqueados en el
+   * croquis; la respuesta incluye `assignedStaffSeats`, `requestedStaffCapacity` y
+   * `releasableSeatLabels`.
+   */
+  STAFF_SEATS_EXCEED_CAPACITY: "STAFF_SEATS_EXCEED_CAPACITY",
 } as const satisfies Record<string, ConflictCode>;
 
 // Tipo de notificación in-app (2026-11-22). Solo las generan acciones públicas del viajero: la

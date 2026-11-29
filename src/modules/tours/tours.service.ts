@@ -36,11 +36,13 @@ import {
   BusinessRuleError,
   ConflictError,
   NotFoundError,
+  StaffSeatsExceedCapacityError,
 } from "../../shared/errors/domain-errors.js";
 import { getLayoutSeatLabels, getVehicleCapacity } from "../../shared/utils/vehicle-layout.util.js";
 import { VehicleTemplatesService } from "../vehicle-templates/vehicle-templates.service.js";
 import { BookingCapacityService } from "../bookings/booking-capacity.service.js";
 import { BookingStatusService } from "../bookings/booking-status.service.js";
+import { TourSeatsService } from "../tour-seats/tour-seats.service.js";
 import {
   FROZEN_PRICING_ERROR,
   PAYMENT_METHOD_REQUIRED_ERROR,
@@ -182,13 +184,52 @@ export class TourService {
   }
 
   /**
+   * Cupo de staff vs. asientos de staff del croquis (2026-11-25), con la fila del tour ya bloqueada
+   * (la misma que bloquea `PATCH /seats` al bloquear un asiento). Libera solo los bloqueos listados
+   * (404 si alguno no es un bloqueo de staff actual del tour) y después exige
+   * `newStaffCapacity ≥ asientos de staff restantes` (409 `STAFF_SEATS_EXCEED_CAPACITY`).
+   */
+  private static async applyStaffSeatsChange(
+    tx: DbExecutor,
+    tourId: string,
+    releaseStaffSeats: string[],
+    newStaffCapacity: number | undefined,
+  ) {
+    const staffSeatLabels = await TourSeatsService.getStaffSeatLabels(tx, tourId);
+    const notBlocked = releaseStaffSeats.filter((label) => !staffSeatLabels.includes(label));
+    if (notBlocked.length > 0) {
+      throw new NotFoundError(
+        `El asiento ${notBlocked.join(", ")} no está bloqueado para staff en este tour`,
+      );
+    }
+    if (releaseStaffSeats.length > 0) {
+      await tx
+        .delete(tourBlockedSeats)
+        .where(
+          and(
+            eq(tourBlockedSeats.tourId, tourId),
+            inArray(tourBlockedSeats.seatLabel, releaseStaffSeats),
+          ),
+        );
+    }
+    const remainingLabels = staffSeatLabels.filter((label) => !releaseStaffSeats.includes(label));
+    if (newStaffCapacity !== undefined && newStaffCapacity < remainingLabels.length) {
+      throw new StaffSeatsExceedCapacityError(
+        remainingLabels.length,
+        newStaffCapacity,
+        remainingLabels,
+      );
+    }
+  }
+
+  /**
    * Actualiza parcialmente un tour existente, en una transacción con la fila del tour bloqueada.
    * - Capacidad: si el PATCH trae solo uno de los dos campos, se valida contra el valor guardado.
    * - Moneda y precio congelados (decisión del PM): con pagos registrados → ConflictError (409).
    * - Si cambia el anticipo, se recalcula el estado de cada reserva activa (regla 11).
    */
   static async updateTour(id: string, data: UpdateTourBody, agencyId: string, userId: string) {
-    const { removeBrochure, ...restData } = data;
+    const { removeBrochure, releaseStaffSeats, ...restData } = data;
 
     const result = await db.transaction(async (tx) => {
       const [current] = await tx
@@ -256,6 +297,21 @@ export class TourService {
             `No puedes dejar ${sellableCapacity} lugares a la venta: el tour ya tiene ${occupiedSeats} lugares ocupados. Ajusta la capacidad total o los lugares de staff.`,
           );
         }
+      }
+
+      // Cupo de staff ≥ asientos de staff del croquis (2026-11-25). Primero se liberan los bloqueos
+      // que el operador confirmó (`releaseStaffSeats`); la fila del tour ya está bloqueada, igual
+      // que en `PATCH /seats` (BLOCKED), así ningún bloqueo nuevo se cuela entre la lectura y el cambio.
+      // Cupo de staff ≥ asientos de staff del croquis; libera antes los que confirmó el operador.
+      const changesStaffCapacity =
+        restData.staffCapacity !== undefined && restData.staffCapacity !== current.staffCapacity;
+      if (changesStaffCapacity || (releaseStaffSeats && releaseStaffSeats.length > 0)) {
+        await TourService.applyStaffSeatsChange(
+          tx,
+          id,
+          releaseStaffSeats ?? [],
+          changesStaffCapacity ? restData.staffCapacity : undefined,
+        );
       }
 
       const changesCurrency =
