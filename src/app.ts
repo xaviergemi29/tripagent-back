@@ -50,7 +50,9 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  MaxCapacityExceedsVehicleError,
   StaffSeatsExceedCapacityError,
+  VehicleCapacityInsufficientError,
 } from "./shared/errors/domain-errors.js";
 import { GENERIC_ERROR_MESSAGE } from "./shared/security/error-message.util.js";
 
@@ -216,6 +218,20 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
           error instanceof StaffSeatsExceedCapacityError ? error.requestedStaffCapacity : undefined,
         releasableSeatLabels:
           error instanceof StaffSeatsExceedCapacityError ? error.releasableSeatLabels : undefined,
+        // Unidad que no alcanza (`PATCH /tours/:id/vehicle`, `PATCH /tours/:id`) y tope de la unidad.
+        passengerSeats:
+          error instanceof VehicleCapacityInsufficientError ||
+          error instanceof MaxCapacityExceedsVehicleError
+            ? error.passengerSeats
+            : undefined,
+        occupiedSeats:
+          error instanceof VehicleCapacityInsufficientError ? error.occupiedSeats : undefined,
+        staffCapacity:
+          error instanceof VehicleCapacityInsufficientError ? error.staffCapacity : undefined,
+        requiredSeats:
+          error instanceof VehicleCapacityInsufficientError ? error.requiredSeats : undefined,
+        requestedMaxCapacity:
+          error instanceof MaxCapacityExceedsVehicleError ? error.requestedMaxCapacity : undefined,
       });
     }
     if (error instanceof BusinessRuleError) {

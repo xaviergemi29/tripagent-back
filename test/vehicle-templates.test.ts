@@ -236,7 +236,10 @@ describe("API de plantillas y asignación desde el catálogo", () => {
           ],
         },
       },
-      select: () => chain([{ id: TOUR_ID, price: 1000, depositPerPerson: 0 }]),
+      select: () =>
+        chain([
+          { id: TOUR_ID, price: 1000, depositPerPerson: 0, maxCapacity: 20, staffCapacity: 0 },
+        ]),
       insert,
       update,
       delete: () => chain([]),
@@ -272,13 +275,16 @@ describe("API de plantillas y asignación desde el catálogo", () => {
     assert.equal(insert.mock.callCount(), 0);
   });
 
-  it("el candado usa los asientos de PASAJERO: 21 con derecho a asiento no caben en la Sprinter (20)", async () => {
+  it("el candado usa los asientos de PASAJERO: 21 lugares ocupados no caben en la Sprinter (20)", async () => {
     const { update } = templateTx({ existingVehicle: true, seatRight: 21 });
 
     const res = await assignTemplate({ templateId: TEMPLATE_ID });
 
     assert.equal(res.statusCode, 409);
-    assert.match(res.json().error, /20 asientos de pasajero y 21 pasajeros/);
+    assert.equal(res.json().code, "VEHICLE_CAPACITY_INSUFFICIENT");
+    assert.equal(res.json().passengerSeats, 20);
+    assert.equal(res.json().occupiedSeats, 21);
+    assert.equal(res.json().requiredSeats, 21);
     assert.equal(update.mock.callCount(), 0);
   });
 

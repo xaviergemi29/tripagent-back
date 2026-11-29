@@ -140,6 +140,7 @@ export class MagicTokenService {
                     bankName: true,
                     accountHolder: true,
                     clabeNumber: true,
+                    cardNumber: true,
                   },
                   orderBy: (account, { asc }) => [asc(account.position), asc(account.id)],
                 },
@@ -332,6 +333,8 @@ export class MagicTokenService {
             bankName: account.bankName,
             accountHolder: account.accountHolder,
             clabeNumber: account.clabeNumber,
+            // Tarjeta opcional: se muestra en pantalla; el PDF no la imprime (OBS-030 reabierto, 2026-11-29).
+            cardNumber: account.cardNumber?.trim() || null,
           })),
           policies: agency.policies ?? null,
           // Identidad visual para el comprobante PDF (logo físico + colores de agency_branding).
@@ -382,11 +385,13 @@ export class MagicTokenService {
               )
             : null,
           acceptsBankTransfer: tour.acceptsBankTransfer,
-          // Cuentas para transferencias ("Métodos y opciones de pago"); sin número de tarjeta (OBS-030).
+          // Cuentas para transferencias ("Métodos y opciones de pago"), con la tarjeta si existe.
           bankAccounts: agency.bankAccounts.map((account) => ({
             bankName: account.bankName,
             accountHolder: account.accountHolder,
             clabeNumber: account.clabeNumber,
+            // Tarjeta opcional: se muestra en pantalla; el PDF no la imprime (OBS-030 reabierto, 2026-11-29).
+            cardNumber: account.cardNumber?.trim() || null,
           })),
           acceptsCreditCard: tour.acceptsCreditCard,
           acceptsCash: tour.acceptsCash,

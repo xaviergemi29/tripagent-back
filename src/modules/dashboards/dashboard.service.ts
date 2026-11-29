@@ -429,6 +429,8 @@ export class DashboardService {
         },
       },
 
+      // Capacidad total planeada (vendible + staff); el front la compara con la unidad.
+      maxCapacity: tour.maxCapacity,
       // Lugares de staff: tope de asientos que el operador puede bloquear en el croquis.
       staffCapacity: tour.staffCapacity,
 

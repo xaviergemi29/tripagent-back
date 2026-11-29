@@ -80,3 +80,41 @@ export class StaffSeatsExceedCapacityError extends ConflictError {
     this.name = "StaffSeatsExceedCapacityError";
   }
 }
+
+/**
+ * La unidad (`passengerSeats`) no alcanza para los lugares ocupados más el staff del tour → 409.
+ * `requiredSeats` = staff + max(ocupados, 1): al menos un lugar a la venta.
+ */
+export class VehicleCapacityInsufficientError extends ConflictError {
+  readonly requiredSeats: number;
+  constructor(
+    public readonly passengerSeats: number,
+    public readonly occupiedSeats: number,
+    public readonly staffCapacity: number,
+  ) {
+    const requiredSeats = staffCapacity + Math.max(occupiedSeats, 1);
+    const unit = pluralSeats(passengerSeats, "asiento", "asientos");
+    super(
+      passengerSeats <= staffCapacity
+        ? `La unidad tiene ${unit} y el tour reserva ${pluralSeats(staffCapacity, "lugar de staff", "lugares de staff")}: no quedaría ningún lugar a la venta. Reduce los lugares de staff o elige una unidad más grande.`
+        : `La unidad tiene ${unit} y el tour necesita ${requiredSeats}: ${pluralSeats(occupiedSeats, "lugar ocupado", "lugares ocupados")} + ${pluralSeats(staffCapacity, "lugar de staff", "lugares de staff")}. Elige una unidad más grande, libera lugares o reduce los lugares de staff.`,
+      CONFLICT_CODE.VEHICLE_CAPACITY_INSUFFICIENT,
+    );
+    this.name = "VehicleCapacityInsufficientError";
+    this.requiredSeats = requiredSeats;
+  }
+}
+
+/** La capacidad total pedida supera los asientos de la unidad asignada → 409. */
+export class MaxCapacityExceedsVehicleError extends ConflictError {
+  constructor(
+    public readonly passengerSeats: number,
+    public readonly requestedMaxCapacity: number,
+  ) {
+    super(
+      `La unidad asignada tiene ${pluralSeats(passengerSeats, "asiento", "asientos")}: la capacidad total no puede ser mayor a ${passengerSeats}. Cambia de unidad o reduce la capacidad.`,
+      CONFLICT_CODE.MAX_CAPACITY_EXCEEDS_VEHICLE,
+    );
+    this.name = "MaxCapacityExceedsVehicleError";
+  }
+}

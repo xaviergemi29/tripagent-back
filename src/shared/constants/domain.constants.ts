@@ -48,6 +48,8 @@ export const CONFLICT_CODES = [
   "ALREADY_BOOKED",
   "STAFF_SEATS_EXCEED_CAPACITY",
   "REGISTRATION_CLOSED",
+  "VEHICLE_CAPACITY_INSUFFICIENT",
+  "MAX_CAPACITY_EXCEEDS_VEHICLE",
 ] as const;
 export type ConflictCode = (typeof CONFLICT_CODES)[number];
 
@@ -67,6 +69,16 @@ export const CONFLICT_CODE = {
   STAFF_SEATS_EXCEED_CAPACITY: "STAFF_SEATS_EXCEED_CAPACITY",
   /** La reserva del Magic Link ya no espera el registro del grupo (verificación del titular). */
   REGISTRATION_CLOSED: "REGISTRATION_CLOSED",
+  /**
+   * La unidad no alcanza para los lugares ocupados + el staff del tour; la respuesta incluye
+   * `passengerSeats`, `occupiedSeats`, `staffCapacity` y `requiredSeats`.
+   */
+  VEHICLE_CAPACITY_INSUFFICIENT: "VEHICLE_CAPACITY_INSUFFICIENT",
+  /**
+   * La capacidad total pedida supera los asientos de la unidad asignada; la respuesta incluye
+   * `passengerSeats` y `requestedMaxCapacity`.
+   */
+  MAX_CAPACITY_EXCEEDS_VEHICLE: "MAX_CAPACITY_EXCEEDS_VEHICLE",
 } as const satisfies Record<string, ConflictCode>;
 
 // Tipo de notificación in-app (2026-11-22). Solo las generan acciones públicas del viajero: la

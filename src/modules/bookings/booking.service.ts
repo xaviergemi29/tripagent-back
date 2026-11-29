@@ -121,6 +121,7 @@ export class BookingService {
                   bankName: true,
                   accountHolder: true,
                   clabeNumber: true,
+                  cardNumber: true,
                 },
                 orderBy: (account, { asc }) => [asc(account.position), asc(account.id)],
               },
@@ -370,6 +371,8 @@ export class BookingService {
           bankName: account.bankName,
           accountHolder: account.accountHolder,
           clabeNumber: account.clabeNumber,
+          // Tarjeta opcional: se muestra en pantalla; el PDF no la imprime (OBS-030 reabierto, 2026-11-29).
+          cardNumber: account.cardNumber?.trim() || null,
         })),
         acceptsCreditCard: tour.acceptsCreditCard,
         message: "Registro completado con éxito.",

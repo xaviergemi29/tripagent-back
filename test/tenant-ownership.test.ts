@@ -115,7 +115,10 @@ describe("PATCH /api/tours/:id/vehicle — el vehículo debe ser de la agencia",
         bookings: { findMany: async () => [] }, // sin pasajeros con derecho a asiento
       },
       // SELECT … FOR UPDATE del tour (y subconsulta de reservas al liberar asientos).
-      select: () => chain([{ id: TOUR_A, price: 1000, depositPerPerson: 0 }]),
+      select: () =>
+        chain([
+          { id: TOUR_A, price: 1000, depositPerPerson: 0, maxCapacity: 20, staffCapacity: 0 },
+        ]),
       update,
       delete: () => chain([]),
     };

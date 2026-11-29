@@ -203,7 +203,7 @@ describe("A1 y A2. Registro público del Magic Link", () => {
     assert.ok(bookingUpdate, "la reserva guarda privacyNoticeAcceptedAt");
   });
 
-  it("la respuesta trae las cuentas bancarias de la agencia (bankAccounts) sin tarjeta ni campos sueltos", async () => {
+  it("la respuesta trae las cuentas bancarias de la agencia (bankAccounts) con su tarjeta y sin campos sueltos", async () => {
     const account = {
       bankName: "BBVA",
       accountHolder: "Viajes Xalapa SA",
@@ -215,9 +215,8 @@ describe("A1 y A2. Registro público del Magic Link", () => {
 
     assert.equal(res.statusCode, 201);
     const data = res.json();
-    // OBS-030: el número de tarjeta no llega al Magic Link.
-    assert.deepEqual(data.bankAccounts, [account]);
-    assert.ok(!res.body.includes("4152313412345678"));
+    // OBS-030 reabierto (2026-11-29): la tarjeta llega para mostrarse en pantalla.
+    assert.deepEqual(data.bankAccounts, [{ ...account, cardNumber: "4152313412345678" }]);
     for (const key of ["bankName", "accountHolder", "clabeNumber"]) {
       assert.equal(key in data, false, key);
     }

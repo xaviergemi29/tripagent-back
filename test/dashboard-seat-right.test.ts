@@ -90,6 +90,16 @@ describe("Centro de Control: derecho a asiento por anticipo cubierto", () => {
     assert.equal(low.bookedAt, "2026-11-10T15:00:00.000Z");
   });
 
+  it("expone maxCapacity (capacidad total) junto a staffCapacity en la raíz", async () => {
+    mock.method(db.query.tours, "findFirst", (async () => tourWithDeposit(500)) as never);
+    mockBookings([bookingPaid("b1", 0)]);
+
+    const body = (await getDashboard()).json();
+
+    assert.equal(body.maxCapacity, 20);
+    assert.equal(body.staffCapacity, 2);
+  });
+
   it("anticipo $0 (regla literal): derecho a asiento sin pagos", async () => {
     mock.method(db.query.tours, "findFirst", (async () => tourWithDeposit(0)) as never);
     mockBookings([bookingPaid("b1", 0)]);

@@ -270,8 +270,9 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
     assert.ok(!res.body.includes("1985-04-02"));
   });
 
-  // OBS-030: el número de tarjeta guardado nunca llega al Magic Link (solo banco, titular y CLABE).
-  it("comprobante PDF: la agencia trae logo, colores de marca, correo y cuentas sin tarjeta", async () => {
+  // OBS-030 reabierto (2026-11-29, decisión del usuario): la tarjeta guardada llega al Magic Link
+  // para mostrarse en pantalla; el PDF no la imprime (lo decide el front).
+  it("comprobante PDF: la agencia trae logo, colores de marca, correo y cuentas con su tarjeta", async () => {
     const token = magicTokenWith("CONFIRMED", "PARTIAL", 4500);
     token.tour.agency.bankAccounts[0]!.cardNumber = "4152313412345678";
     Object.assign(token.tour.agency, {
@@ -285,8 +286,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
     const { agency } = res.json().data;
 
     assert.equal(agency.email, "hola@viajesxalapa.mx");
-    assert.equal("cardNumber" in agency.bankAccounts[0], false);
-    assert.ok(!res.body.includes("4152313412345678"));
+    assert.equal(agency.bankAccounts[0].cardNumber, "4152313412345678");
     assert.equal(agency.logoPath, "/uploads/logos/agency-a-1.png");
     assert.equal(agency.primaryColor, "#059669");
     assert.equal(agency.secondaryColor, "#047857");
@@ -317,9 +317,9 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
     return token;
   };
   const LEGACY_KEYS = ["bankName", "accountHolder", "clabeNumber", "cardNumber"];
-  /** Lo que llega al cliente: cada cuenta sin `cardNumber` (OBS-030). */
+  /** Lo que llega al cliente: banco, titular, CLABE y la tarjeta (o `null`), sin id ni position. */
   const withoutCard = (accounts: Array<Record<string, unknown>>) =>
-    accounts.map(({ cardNumber: _card, ...account }) => account);
+    accounts.map((account) => ({ ...account, cardNumber: account.cardNumber ?? null }));
 
   for (const accounts of [[], [BBVA], [BBVA, SANTANDER]]) {
     it(`PENDING_PAYMENT: booking.bankAccounts con ${accounts.length} cuenta(s), sin campos sueltos`, async () => {
@@ -369,6 +369,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
       bankName: true,
       accountHolder: true,
       clabeNumber: true,
+      cardNumber: true,
     });
   });
 

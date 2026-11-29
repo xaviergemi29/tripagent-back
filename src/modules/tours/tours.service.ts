@@ -35,8 +35,10 @@ import { getSellableCapacity, sumOccupiedSeats } from "../../shared/utils/bookin
 import {
   BusinessRuleError,
   ConflictError,
+  MaxCapacityExceedsVehicleError,
   NotFoundError,
   StaffSeatsExceedCapacityError,
+  VehicleCapacityInsufficientError,
 } from "../../shared/errors/domain-errors.js";
 import { getLayoutSeatLabels, getVehicleCapacity } from "../../shared/utils/vehicle-layout.util.js";
 import { VehicleTemplatesService } from "../vehicle-templates/vehicle-templates.service.js";
@@ -158,11 +160,27 @@ export class TourService {
     });
     if (!tour) return undefined;
 
+    // `vehicle`: la unidad asignada (misma agencia) y sus asientos de pasajero, para que la edición
+    // del tour valide `maxCapacity` contra ella sin leer el croquis.
+    const assignedVehicle = tour.vehicleId
+      ? await db.query.vehicles.findFirst({
+          where: and(eq(vehicles.id, tour.vehicleId), eq(vehicles.agencyId, agencyId)),
+          columns: { id: true, name: true, layoutMap: true },
+        })
+      : undefined;
+
     // `hasPayments`: la UI de edición congela moneda y precio (la API también lo valida).
     // `temporalStatus`: la UI no ofrece la edición de un tour FINALIZADO o CANCELADO (Modo
     // Auditoría, OBS-004; la API responde 409 al guardarlo).
     return {
       ...tour,
+      vehicle: assignedVehicle
+        ? {
+            id: assignedVehicle.id,
+            name: assignedVehicle.name,
+            passengerSeats: getVehicleCapacity(assignedVehicle.layoutMap ?? []).passenger,
+          }
+        : null,
       hasPayments: await TourService.hasRegisteredPayments(db, id),
       temporalStatus: getTourTemporalStatus(
         tour.departureDateTime,
@@ -236,6 +254,7 @@ export class TourService {
         .select({
           maxCapacity: tours.maxCapacity,
           staffCapacity: tours.staffCapacity,
+          vehicleId: tours.vehicleId,
           price: tours.price,
           currency: tours.currency,
           depositPerPerson: tours.depositPerPerson,
@@ -312,6 +331,42 @@ export class TourService {
           releaseStaffSeats ?? [],
           changesStaffCapacity ? restData.staffCapacity : undefined,
         );
+      }
+
+      // Tope de la unidad asignada (2026-11-29): solo cuando el PATCH cambia la capacidad total o el
+      // staff, para que un tour que ya viola la regla (unidad anterior más chica) siga editable.
+      const changesMaxCapacity =
+        restData.maxCapacity !== undefined && restData.maxCapacity !== current.maxCapacity;
+      if (current.vehicleId && (changesMaxCapacity || changesStaffCapacity)) {
+        const assignedVehicle = await tx.query.vehicles.findFirst({
+          where: and(eq(vehicles.id, current.vehicleId), eq(vehicles.agencyId, agencyId)),
+          columns: { layoutMap: true },
+        });
+        if (assignedVehicle) {
+          const passengerSeats = getVehicleCapacity(assignedVehicle.layoutMap ?? []).passenger;
+          if (
+            changesMaxCapacity &&
+            restData.maxCapacity !== undefined &&
+            restData.maxCapacity > passengerSeats
+          ) {
+            throw new MaxCapacityExceedsVehicleError(passengerSeats, restData.maxCapacity);
+          }
+          if (changesStaffCapacity) {
+            const staffCapacity = restData.staffCapacity ?? current.staffCapacity;
+            const occupiedSeats = await BookingCapacityService.getOccupiedSeats(
+              tx,
+              id,
+              Number(current.price),
+            );
+            if (passengerSeats < staffCapacity + Math.max(occupiedSeats, 1)) {
+              throw new VehicleCapacityInsufficientError(
+                passengerSeats,
+                occupiedSeats,
+                staffCapacity,
+              );
+            }
+          }
+        }
       }
 
       const changesCurrency =
@@ -541,12 +596,13 @@ export class TourService {
    * 0. Con `templateId`, se reutiliza o crea la unidad de la agencia para esa plantilla del
    *    catálogo (copia del croquis). Con `vehicleId`, la unidad ya existe.
    * 1. El vehículo y el tour deben ser de la agencia (404).
-   * 2. Candado físico: los asientos de PASAJERO del croquis (sin operador ni asientos de staff)
-   *    deben alcanzar para los lugares que ya tienen derecho a asiento (anticipo cubierto).
-   *    Si no, ConflictError (409) sin escribir nada.
+   * 2. Candado físico (2026-11-29): los asientos de PASAJERO del croquis deben alcanzar para los
+   *    lugares ocupados (con o sin anticipo) más el staff, y dejar al menos un lugar a la venta:
+   *    `staffCapacity + max(ocupados, 1)`. Si no, 409 `VEHICLE_CAPACITY_INSUFFICIENT` sin escribir.
    * 3. Se liberan SIEMPRE los asientos de pasajeros y los bloqueos de staff cuya etiqueta no existe
    *    en el nuevo layout. Los que sí existen se conservan con la misma etiqueta.
-   * `maxCapacity` no se modifica: sigue siendo la capacidad planeada que captura el operador.
+   * 4. Si la unidad tiene menos asientos que `maxCapacity`, `maxCapacity` baja a esos asientos en la
+   *    misma transacción (`capacityAdjustment`). Nunca sube solo.
    */
   static async assignVehicle(
     id: string,
@@ -572,6 +628,8 @@ export class TourService {
           id: tours.id,
           price: tours.price,
           depositPerPerson: tours.depositPerPerson,
+          maxCapacity: tours.maxCapacity,
+          staffCapacity: tours.staffCapacity,
           vehicleId: tours.vehicleId,
           departureDateTime: tours.departureDateTime,
           returnDate: tours.returnDate,
@@ -599,16 +657,30 @@ export class TourService {
 
       const seatLabels = getLayoutSeatLabels(vehicle.layoutMap ?? []);
       const passengerSeats = getVehicleCapacity(vehicle.layoutMap ?? []).passenger;
-      const seatRightSeats = await BookingCapacityService.getSeatRightSeats(tx, tour);
-      if (passengerSeats < seatRightSeats) {
-        throw new ConflictError(
-          `El vehículo tiene ${passengerSeats} asientos de pasajero y ${seatRightSeats} pasajeros ya tienen derecho a asiento. Elige una unidad con más capacidad.`,
+      const occupiedSeats = await BookingCapacityService.getOccupiedSeats(
+        tx,
+        id,
+        Number(tour.price),
+      );
+      if (passengerSeats < tour.staffCapacity + Math.max(occupiedSeats, 1)) {
+        throw new VehicleCapacityInsufficientError(
+          passengerSeats,
+          occupiedSeats,
+          tour.staffCapacity,
         );
       }
 
+      // Unidad más chica que la capacidad total: baja a sus asientos (nunca sube sola).
+      const shrinksCapacity = passengerSeats < tour.maxCapacity;
+
       const [updatedTour] = await tx
         .update(tours)
-        .set({ vehicleId, updatedByUserId: userId, updatedAt: new Date().toISOString() })
+        .set({
+          vehicleId,
+          ...(shrinksCapacity ? { maxCapacity: passengerSeats } : {}),
+          updatedByUserId: userId,
+          updatedAt: new Date().toISOString(),
+        })
         .where(and(eq(tours.id, id), eq(tours.agencyId, agencyId), isNull(tours.deletedAt)))
         .returning();
       if (!updatedTour) {
@@ -645,6 +717,9 @@ export class TourService {
 
       return {
         ...updatedTour,
+        capacityAdjustment: shrinksCapacity
+          ? { previousMaxCapacity: tour.maxCapacity, newMaxCapacity: passengerSeats }
+          : null,
         // Solo cuentan los pasajeros activos (los cancelados también se limpian, pero no se ven).
         releasedSeats: {
           passengers: releasedPassengers.filter((p) => p.status === "ACTIVE").length,

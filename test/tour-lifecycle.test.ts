@@ -1,6 +1,7 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/db/index.js";
+import { TourService } from "../src/modules/tours/tours.service.js";
 import { BookingStatusService } from "../src/modules/bookings/booking-status.service.js";
 import { AGENCY_A, USER_A, chain, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
 
@@ -254,6 +255,135 @@ describe("Ciclo de vida del tour", () => {
       assert.equal(update.mock.callCount(), 1);
     });
 
+    // Tope de la unidad asignada (2026-11-29).
+    const vehicleCurrent = { ...current, vehicleId: VEHICLE_ID };
+    const withVehicle = (seatCount: number) => ({
+      ...occupiedTx(),
+      vehicles: {
+        findFirst: mock.fn(async () => ({
+          layoutMap: [Array.from({ length: seatCount }, (_, i) => String(i + 1))],
+        })),
+      },
+    });
+
+    it("subir la capacidad total por encima de los asientos de la unidad → 409 con código", async () => {
+      const { update } = updateSpy();
+      mockTransaction({
+        select: selectSequence([vehicleCurrent]),
+        update,
+        query: withVehicle(14),
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { maxCapacity: 16 },
+      });
+
+      assert.equal(res.statusCode, 409);
+      assert.deepEqual(res.json(), {
+        error:
+          "La unidad asignada tiene 14 asientos: la capacidad total no puede ser mayor a 14. Cambia de unidad o reduce la capacidad.",
+        code: "MAX_CAPACITY_EXCEEDS_VEHICLE",
+        passengerSeats: 14,
+        requestedMaxCapacity: 16,
+      });
+      assert.equal(update.mock.callCount(), 0);
+    });
+
+    it("reenviar la misma capacidad en un tour que ya excede su unidad → 200", async () => {
+      const { update } = updateSpy();
+      mockTransaction({
+        select: selectSequence([vehicleCurrent]),
+        update,
+        query: withVehicle(14), // maxCapacity guardado: 20 > 14
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { maxCapacity: 20, title: "Nuevo título del tour" },
+      });
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(update.mock.callCount(), 1);
+    });
+
+    it("bajar la capacidad total con unidad asignada → 200", async () => {
+      const { update } = updateSpy();
+      mockTransaction({
+        select: selectSequence([vehicleCurrent]),
+        update,
+        query: withVehicle(14),
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { maxCapacity: 14 },
+      });
+
+      assert.equal(res.statusCode, 200);
+    });
+
+    it("sin vehículo asignado no hay tope para la capacidad total", async () => {
+      const { update } = updateSpy();
+      mockTransaction({ select: selectSequence([current]), update, query: occupiedTx() });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { maxCapacity: 100 },
+      });
+
+      assert.equal(res.statusCode, 200);
+    });
+
+    it("subir el staff sin que alcancen los asientos de la unidad → 409 VEHICLE_CAPACITY_INSUFFICIENT", async () => {
+      const { update } = updateSpy();
+      mockTransaction({
+        select: selectSequence([vehicleCurrent]),
+        update,
+        query: withVehicle(14), // 12 ocupados + 3 staff = 15 > 14
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { staffCapacity: 3 },
+      });
+
+      assert.equal(res.statusCode, 409);
+      assert.equal(res.json().code, "VEHICLE_CAPACITY_INSUFFICIENT");
+      assert.equal(res.json().requiredSeats, 15);
+      assert.equal(res.json().occupiedSeats, 12);
+      assert.equal(res.json().staffCapacity, 3);
+      assert.equal(update.mock.callCount(), 0);
+    });
+
+    it("subir el staff cuando la unidad alcanza → 200", async () => {
+      const { update } = updateSpy();
+      mockTransaction({
+        select: selectSequence([vehicleCurrent]),
+        update,
+        query: withVehicle(15),
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { staffCapacity: 3 },
+      });
+
+      assert.equal(res.statusCode, 200);
+    });
+
     it("un PATCH parcial solo escribe los campos enviados (sin defaults)", async () => {
       const { update, payloads } = updateSpy();
       mockTransaction({ select: selectSequence([current]), update });
@@ -356,41 +486,115 @@ describe("Ciclo de vida del tour", () => {
     });
   });
 
+  describe("GET /api/tours/:id — unidad asignada", () => {
+    const tourRowWith = (vehicleId: string | null) => ({
+      id: TOUR_ID,
+      agencyId: AGENCY_A,
+      vehicleId,
+      departureDateTime: "2099-12-15",
+      returnDate: null,
+      cancelledAt: null,
+    });
+    const get = () =>
+      app.inject({ method: "GET", url: `/api/tours/${TOUR_ID}`, cookies: cookies() });
+
+    it("trae vehicle { id, name, passengerSeats } sin el croquis", async () => {
+      mock.method(TourService, "hasRegisteredPayments", (async () => false) as never);
+      mock.method(db.query.tours, "findFirst", (async () => tourRowWith(VEHICLE_ID)) as never);
+      mock.method(db.query.vehicles, "findFirst", (async () => ({
+        id: VEHICLE_ID,
+        name: "Sprinter 14",
+        layoutMap: [
+          ["01", "02", "AISLE", "03"],
+          [{ type: "DRIVER" }, "04", "AISLE", "05"],
+        ],
+      })) as never);
+
+      const res = await get();
+
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.json().data?.vehicle ?? res.json().vehicle, {
+        id: VEHICLE_ID,
+        name: "Sprinter 14",
+        passengerSeats: 5,
+      });
+    });
+
+    it("sin unidad asignada → vehicle null", async () => {
+      mock.method(TourService, "hasRegisteredPayments", (async () => false) as never);
+      mock.method(db.query.tours, "findFirst", (async () => tourRowWith(null)) as never);
+
+      const res = await get();
+
+      assert.equal(res.statusCode, 200);
+      assert.equal((res.json().data ?? res.json()).vehicle, null);
+    });
+  });
+
   describe("PATCH /api/tours/:id/vehicle — candado físico", () => {
-    const tourRow = { id: TOUR_ID, price: 1000, depositPerPerson: 500 };
+    const tourRow = {
+      id: TOUR_ID,
+      price: 1000,
+      depositPerPerson: 500,
+      maxCapacity: 20,
+      staffCapacity: 0,
+    };
     // Grupo de 3 con anticipo cubierto (3 × $500 = $1,500).
     const paidGroupOf3 = {
       totalPrice: 3000,
       amountPaid: 1500,
       magicToken: { numberPassengers: 3 },
     };
-    // Grupo de 4 SIN anticipo cubierto: no cuenta para el candado.
-    const unpaidGroupOf4 = { totalPrice: 4000, amountPaid: 0, magicToken: { numberPassengers: 4 } };
+    /** Grupos de `n` lugares sin ningún pago (ocupan cupo igual). */
+    const unpaidGroup = (n: number) => ({
+      totalPrice: 1000 * n,
+      amountPaid: 0,
+      magicToken: { numberPassengers: n },
+    });
 
     function vehicleTx(
       layoutMap: (string | null)[][],
       released: unknown[] = [],
       tour: Record<string, unknown> = tourRow,
+      groups: unknown[] = [paidGroupOf3],
     ) {
       let updates = 0;
+      const sets: Record<string, unknown>[] = [];
       const update = mock.fn(() => ({
-        set: () => chain(updates++ === 0 ? [{ id: TOUR_ID, vehicleId: VEHICLE_ID }] : released),
+        set: (payload: Record<string, unknown>) => {
+          sets.push(payload);
+          return chain(
+            updates++ === 0 ? [{ id: TOUR_ID, vehicleId: VEHICLE_ID, ...payload }] : released,
+          );
+        },
       }));
       const del = mock.fn(() => chain([{ seatLabel: "30" }]));
       mockTransaction({
         query: {
           vehicles: { findFirst: async () => ({ layoutMap }) },
-          bookings: { findMany: async () => [paidGroupOf3, unpaidGroupOf4] },
+          bookings: { findMany: async () => groups },
         },
         select: () => chain([tour]),
         update,
         delete: del,
       });
-      return { update, del };
+      return { update, del, sets };
     }
 
-    it("vehículo más chico que los pasajeros con derecho a asiento → 409 sin escribir", async () => {
-      const { update, del } = vehicleTx([["01", "AISLE", "02"]]); // 2 asientos < 3
+    const assign = () =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}/vehicle`,
+        cookies: cookies(),
+        payload: { vehicleId: VEHICLE_ID },
+      });
+    /** Croquis lineal de `n` asientos de pasajero. */
+    const seats = (n: number) => [
+      Array.from({ length: n }, (_, i) => String(i + 1).padStart(2, "0")),
+    ];
+
+    it("unidad más chica que los lugares ocupados → 409 sin escribir", async () => {
+      const { update, del } = vehicleTx([["01", "AISLE", "02"]]); // 2 asientos < 3 ocupados
 
       const res = await app.inject({
         method: "PATCH",
@@ -400,9 +604,122 @@ describe("Ciclo de vida del tour", () => {
       });
 
       assert.equal(res.statusCode, 409);
-      assert.match(res.json().error, /2 asientos de pasajero y 3 pasajeros/);
+      assert.equal(res.json().code, "VEHICLE_CAPACITY_INSUFFICIENT");
       assert.equal(update.mock.callCount(), 0);
       assert.equal(del.mock.callCount(), 0);
+    });
+
+    it("tour 20/1 con 19 ocupados sin anticipo → Sprinter 14 da 409 con todos los números", async () => {
+      const { update, del } = vehicleTx(
+        seats(14),
+        [],
+        { ...tourRow, maxCapacity: 20, staffCapacity: 1 },
+        [unpaidGroup(19)],
+      );
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 409);
+      assert.deepEqual(res.json(), {
+        error:
+          "La unidad tiene 14 asientos y el tour necesita 20: 19 lugares ocupados + 1 lugar de staff. Elige una unidad más grande, libera lugares o reduce los lugares de staff.",
+        code: "VEHICLE_CAPACITY_INSUFFICIENT",
+        passengerSeats: 14,
+        occupiedSeats: 19,
+        staffCapacity: 1,
+        requiredSeats: 20,
+      });
+      assert.equal(update.mock.callCount(), 0);
+      assert.equal(del.mock.callCount(), 0);
+    });
+
+    it("asientos que no superan al staff → 409 sin ningún lugar a la venta", async () => {
+      const { update } = vehicleTx(seats(2), [], { ...tourRow, staffCapacity: 2 }, []);
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 409);
+      assert.equal(
+        res.json().error,
+        "La unidad tiene 2 asientos y el tour reserva 2 lugares de staff: no quedaría ningún lugar a la venta. Reduce los lugares de staff o elige una unidad más grande.",
+      );
+      assert.equal(res.json().requiredSeats, 3); // staff + al menos 1 a la venta
+      assert.equal(update.mock.callCount(), 0);
+    });
+
+    it("mensajes con singular y plural (asiento, lugar de staff, lugares ocupados)", async () => {
+      vehicleTx(seats(1), [], { ...tourRow, staffCapacity: 1 }, [unpaidGroup(1)]);
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 409);
+      assert.match(
+        res.json().error,
+        /^La unidad tiene 1 asiento y el tour reserva 1 lugar de staff/,
+      );
+
+      vehicleTx(seats(2), [], { ...tourRow, staffCapacity: 1 }, [unpaidGroup(2)]);
+      const second = await assign();
+      assert.equal(second.statusCode, 409);
+      assert.match(
+        second.json().error,
+        /^La unidad tiene 2 asientos y el tour necesita 3: 2 lugares ocupados \+ 1 lugar de staff\./,
+      );
+    });
+
+    it("unidad que alcanza justo → 200", async () => {
+      vehicleTx(seats(8), [], { ...tourRow, staffCapacity: 1 }, [unpaidGroup(7)]);
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 200);
+    });
+
+    it("unidad más chica que maxCapacity → baja maxCapacity y reporta capacityAdjustment", async () => {
+      const { sets } = vehicleTx(seats(14), [], { ...tourRow, staffCapacity: 1 }, [unpaidGroup(5)]);
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(sets[0]?.maxCapacity, 14);
+      assert.equal(res.json().data.maxCapacity, 14);
+      assert.deepEqual(res.json().data.capacityAdjustment, {
+        previousMaxCapacity: 20,
+        newMaxCapacity: 14,
+      });
+    });
+
+    it("unidad más grande que maxCapacity → maxCapacity intacto y capacityAdjustment null", async () => {
+      const { sets } = vehicleTx(seats(30));
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 200);
+      assert.equal("maxCapacity" in (sets[0] ?? {}), false);
+      assert.equal(res.json().data.capacityAdjustment, null);
+    });
+
+    it("unidad con exactamente maxCapacity asientos → sin ajuste", async () => {
+      const { sets } = vehicleTx(seats(20));
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 200);
+      assert.equal("maxCapacity" in (sets[0] ?? {}), false);
+      assert.equal(res.json().data.capacityAdjustment, null);
+    });
+
+    it("los bloqueos de staff sin etiqueta en el nuevo croquis se liberan y staffCapacity se conserva", async () => {
+      const { sets, del } = vehicleTx(seats(10), [], { ...tourRow, staffCapacity: 1 }, [
+        unpaidGroup(2),
+      ]);
+
+      const res = await assign();
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(del.mock.callCount(), 1);
+      assert.equal(res.json().data.releasedSeats.blocked, 1);
+      assert.equal("staffCapacity" in (sets[0] ?? {}), false);
     });
 
     it("vehículo suficiente → 200 y reporta los asientos liberados (solo pasajeros activos)", async () => {

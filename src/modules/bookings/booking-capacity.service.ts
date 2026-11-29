@@ -2,13 +2,7 @@ import { and, eq, isNull, ne } from "drizzle-orm";
 import type { DbExecutor, DbTransaction } from "../../db/index.js";
 import { bookings, tours } from "../../db/schema.js";
 import { CapacityExceededError, NotFoundError } from "../../shared/errors/domain-errors.js";
-import {
-  getExpectedGroupSize,
-  getRequiredDeposit,
-  getSellableCapacity,
-  isDepositCovered,
-  sumOccupiedSeats,
-} from "../../shared/utils/booking-rules.util.js";
+import { getSellableCapacity, sumOccupiedSeats } from "../../shared/utils/booking-rules.util.js";
 
 export interface TourCapacity {
   id: string;
@@ -51,38 +45,6 @@ export class BookingCapacityService {
       })),
       Number(tourPrice),
     );
-  }
-
-  /**
-   * Lugares que ya tienen derecho a asiento: suma del tamaño de grupo de las reservas no
-   * canceladas ni borradas que cubren el anticipo requerido (regla 8). Es el mismo criterio que
-   * `logistics.total` del Centro de Control. Se usa para validar que un vehículo nuevo alcance.
-   */
-  static async getSeatRightSeats(
-    executor: DbExecutor,
-    tour: { id: string; price: number; depositPerPerson: number },
-  ): Promise<number> {
-    const activeBookings = await executor.query.bookings.findMany({
-      where: and(
-        eq(bookings.tourId, tour.id),
-        ne(bookings.status, "CANCELLED"),
-        isNull(bookings.deletedAt),
-      ),
-      columns: { totalPrice: true, amountPaid: true },
-      with: { magicToken: { columns: { numberPassengers: true } } },
-    });
-
-    return activeBookings.reduce((total, booking) => {
-      const groupSize = getExpectedGroupSize(
-        booking.magicToken?.numberPassengers,
-        Number(booking.totalPrice),
-        Number(tour.price),
-      );
-      const requiredDeposit = getRequiredDeposit(Number(tour.depositPerPerson), groupSize);
-      return isDepositCovered(Number(booking.amountPaid), requiredDeposit)
-        ? total + groupSize
-        : total;
-    }, 0);
   }
 
   static async getAvailability(
