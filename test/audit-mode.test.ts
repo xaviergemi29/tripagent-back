@@ -150,13 +150,13 @@ describe("Modo Auditoría en la API (OBS-004)", () => {
         "dar de baja a un acompañante",
         "PATCH",
         `/api/bookingPassengers/${BOOKING}/passengers/${COMPANION}/cancel`,
-        { penaltyAmount: 0 },
+        { resolutionType: "TRANSFER_TO_BOOKING" },
       ],
       [
         "cancelar la reserva completa",
         "PATCH",
         `/api/bookings/${BOOKING}/cancel-full`,
-        { penaltyAmount: 1000 },
+        { resolutionType: "RETAIN_PENALTY", retentionAmount: 1000 },
       ],
       [
         "transferir un lugar",
@@ -243,7 +243,7 @@ describe("Modo Auditoría en la API (OBS-004)", () => {
         method: "PATCH",
         url: `/api/bookingPassengers/${BOOKING}/passengers/${COMPANION}/cancel`,
         cookies: cookies(),
-        payload: { penaltyAmount: 0 },
+        payload: { resolutionType: "TRANSFER_TO_BOOKING" },
       });
       assert.equal(res.statusCode, 200, res.body);
       assert.equal(fake.passenger(BOOKING, COMPANION).status, "CANCELLED");

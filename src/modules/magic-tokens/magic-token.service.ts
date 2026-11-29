@@ -4,12 +4,12 @@ import { db } from "../../db/index.js";
 import { magicTokens } from "../../db/schema.js";
 import { findBoardingPoint } from "../../shared/utils/boarding-point.util.js";
 import { AgencyBrandingService } from "../agencies/agency-branding.service.js";
+import { getExpectedGroupSize, getRequiredDeposit } from "../../shared/utils/booking-rules.util.js";
 import {
-  getExpectedGroupSize,
-  getRequiredDeposit,
-  resolveAgreedUnitPrice,
-} from "../../shared/utils/booking-rules.util.js";
-import { summarizeRefunds } from "../../shared/utils/refund.util.js";
+  computeBookingLedger,
+  getValidPayments,
+  summarizeRefunds,
+} from "../../shared/utils/booking-ledger.util.js";
 
 export class MagicTokenService {
   /**
@@ -71,6 +71,11 @@ export class MagicTokenService {
             // Orden cronológico (desempate por id): la pantalla numera "Abono N" en este orden y el
             // estado de cuenta PDF también ordena por fecha, así ambos coinciden.
             payments: { orderBy: (payment, { asc }) => [asc(payment.createdAt), asc(payment.id)] },
+            // Cargos (retenciones) para el estado de cuenta: solo tipo, monto y fecha llegan al cliente.
+            charges: {
+              columns: { type: true, amount: true, createdAt: true, voidedAt: true },
+              orderBy: (charge, { asc }) => [asc(charge.createdAt)],
+            },
           },
         },
       },
@@ -86,6 +91,15 @@ export class MagicTokenService {
     // Solo los pasajeros vigentes forman el grupo del Magic Link: un acompañante dado de baja
     // (booking_passengers.status = CANCELLED) no aparece como titular, acompañante ni menor.
     const activePassengers = booking.passengers.filter((p) => p.status === "ACTIVE");
+    // Libro contable de la reserva (ecuación única): conceptos, caja y saldo del estado de cuenta.
+    const ledger = computeBookingLedger({
+      status: booking.status,
+      seats: magicToken.numberPassengers,
+      unitPrice: booking.unitPrice,
+      charges: booking.charges ?? [],
+      payments: booking.payments,
+    });
+    const activeCharges = (booking.charges ?? []).filter((charge) => !charge.voidedAt);
 
     // 2. Máquina de Estados (Derivación jerárquica)
     let flowState = "";
@@ -102,7 +116,8 @@ export class MagicTokenService {
     else {
       // Manejamos PENDING_PAYMENT, PARTIAL_PAYMENT y PAID basándonos puramente
       // en el estatus financiero, ignorando si logística es PENDING o CONFIRMED.
-      if (booking.paymentStatus === "PENDING") {
+      // Una reserva activa con todo lo abonado ya devuelto (REFUNDED) vuelve a deber su saldo.
+      if (booking.paymentStatus === "PENDING" || booking.paymentStatus === "REFUNDED") {
         flowState = "PENDING_PAYMENT";
       } else if (booking.paymentStatus === "PARTIAL") {
         flowState = "PARTIAL_PAYMENT";
@@ -133,12 +148,7 @@ export class MagicTokenService {
           // Precio PACTADO por lugar (OBS-040, 2026-11-17): el formulario calcula lugares × este precio.
           // Antes era `tour.price` (precio actual): si la agencia lo cambiaba antes del primer pago,
           // el cliente veía un total distinto al de su reserva.
-          priceTotalPerPassenger: resolveAgreedUnitPrice({
-            unitPrice: booking.unitPrice,
-            totalPrice: booking.totalPrice,
-            numberPassengers: magicToken.numberPassengers,
-            tourPrice: tour.price,
-          }),
+          priceTotalPerPassenger: ledger.unitPrice,
           depositPerPassenger: tour.depositPerPerson ? Number(tour.depositPerPerson) : null,
           reservedSeats: magicToken.numberPassengers,
         },
@@ -190,26 +200,35 @@ export class MagicTokenService {
           remainingBalance: Number(booking.totalPrice) - Number(booking.amountPaid),
           status: booking.paymentStatus, // PENDING, PARTIAL, PAID
         },
-        // Mapeamos los pagos para renderizar una tabla o timeline
-        // Decisión del PM: el cliente solo ve abonos válidos. Se excluyen los movimientos de
-        // anulación (REFUND) y también el abono original anulado, que voidPayment liga con
-        // "(Ref: <id del abono>)" en referenceInfo.
-        paymentHistory: booking.payments
-          .filter(
-            (p) =>
-              p.type === "PAYMENT" &&
-              Number(p.amount) > 0 &&
-              !booking.payments.some(
-                (r) => r.type === "REFUND" && r.referenceInfo?.includes(`(Ref: ${p.id})`),
-              ),
-          )
-          .map((p) => ({
-            id: p.id,
-            date: p.createdAt,
-            amount: Number(p.amount),
-            method: p.method,
-            reference: p.referenceInfo,
-          })),
+        // Estado de cuenta del libro contable: conceptos (lugares × precio + cargos) y caja (abonos −
+        // devoluciones). Sin nombres de pasajeros dados de baja ni ids de cargos.
+        statement: {
+          concepts: {
+            seats: ledger.seats,
+            unitPrice: ledger.unitPrice,
+            baseActive: ledger.baseActive,
+            charges: activeCharges.map((charge) => ({
+              type: charge.type,
+              amount: Number(charge.amount),
+              createdAt: charge.createdAt,
+            })),
+            totalObligation: ledger.totalObligation,
+          },
+          cash: {
+            paymentsTotal: ledger.paymentsTotal,
+            refundsTotal: ledger.refundsTotal,
+            netPaid: ledger.netPaid,
+          },
+          balance: ledger.balance,
+        },
+        // El cliente solo ve abonos válidos: sin devoluciones, anulaciones (VOID) ni abonos anulados.
+        paymentHistory: getValidPayments(booking.payments).map((p) => ({
+          id: p.id,
+          date: p.createdAt,
+          amount: Number(p.amount),
+          method: p.method,
+          reference: p.referenceInfo,
+        })),
         passengers: activePassengers.map((p) => {
           // Punto configurado en el tour (ubicación y hora), resuelto con la misma regla del manifiesto.
           const point = findBoardingPoint(p.boardingPoint, tour.boardingPoints ?? []);
@@ -306,6 +325,25 @@ export class MagicTokenService {
           acceptsCash: tour.acceptsCash,
           cashInstructions: tour.cashInstructions,
         },
+        statement: {
+          concepts: {
+            seats: ledger.seats,
+            unitPrice: ledger.unitPrice,
+            baseActive: ledger.baseActive,
+            charges: activeCharges.map((charge) => ({
+              type: charge.type,
+              amount: Number(charge.amount),
+              createdAt: charge.createdAt,
+            })),
+            totalObligation: ledger.totalObligation,
+          },
+          cash: {
+            paymentsTotal: ledger.paymentsTotal,
+            refundsTotal: ledger.refundsTotal,
+            netPaid: ledger.netPaid,
+          },
+          balance: ledger.balance,
+        },
         tourInfo: {
           title: tour.title,
           departureDateTime: tour.departureDateTime,
@@ -314,18 +352,9 @@ export class MagicTokenService {
         titularName: titular?.fullName || "Viajero",
       };
     } else if (flowState === "CANCELLED") {
-      // Reserva cancelada (decisión del PM, 2026-11-14). Si la canceló la agencia (tour cancelado),
-      // el viajero ve el motivo y el estado de su devolución. La nota interna no se envía.
-      // Solo montos agregados: sin abonos individuales ni datos bancarios.
-      // Solo hay devolución cuando cancela la agencia (decisión del PM, 2026-11-14). Si canceló el
-      // cliente, no se envían montos: la penalización se aplicó según las políticas.
-      const refund = tour.cancelledAt
-        ? summarizeRefunds({
-            amountPaid: booking.amountPaid,
-            totalPrice: booking.totalPrice,
-            payments: booking.payments,
-          })
-        : null;
+      // Reserva cancelada (regla 18). Si la canceló la agencia, el viajero ve el motivo; en ambos
+      // casos, los montos agregados de retención y devolución (decisión 9 del libro contable). Sin
+      // abonos individuales, nombres, datos bancarios ni la nota interna.
       payloadData = {
         tourInfo: {
           title: tour.title,
@@ -335,7 +364,26 @@ export class MagicTokenService {
         cancellation: tour.cancelledAt
           ? { byAgency: true, reason: tour.cancellationReason, cancelledAt: tour.cancelledAt }
           : { byAgency: false, reason: null, cancelledAt: null },
-        refund,
+        refund: summarizeRefunds(ledger),
+        statement: {
+          concepts: {
+            seats: ledger.seats,
+            unitPrice: ledger.unitPrice,
+            baseActive: ledger.baseActive,
+            charges: activeCharges.map((charge) => ({
+              type: charge.type,
+              amount: Number(charge.amount),
+              createdAt: charge.createdAt,
+            })),
+            totalObligation: ledger.totalObligation,
+          },
+          cash: {
+            paymentsTotal: ledger.paymentsTotal,
+            refundsTotal: ledger.refundsTotal,
+            netPaid: ledger.netPaid,
+          },
+          balance: ledger.balance,
+        },
       };
     }
 

@@ -3,15 +3,13 @@ import assert from "node:assert/strict";
 import {
   calculateBookingStatus,
   getExpectedGroupSize,
-  getRefundableSurplus,
-  getRetainedPenaltyTotal,
   getRequiredDeposit,
   getSellableCapacity,
   isDepositCovered,
   sumOccupiedSeats,
-  summarizeCompanionDrop,
   type BookingStatus,
 } from "../src/shared/utils/booking-rules.util.js";
+import { computeBookingLedger } from "../src/shared/utils/booking-ledger.util.js";
 
 const status = (
   currentStatus: BookingStatus,
@@ -90,54 +88,60 @@ describe("Reglas de cupo (booking-rules.util)", () => {
   });
 });
 
-// Baja de un acompañante con retención para la agencia (FLUJO-RES-004 / PQ-C5, 2026-11-17).
-describe("summarizeCompanionDrop (finanzas de la baja de un acompañante)", () => {
-  const cases: [string, Parameters<typeof summarizeCompanionDrop>[0], Record<string, number>][] = [
-    [
-      "Escenario 1: retención parcial con saldo pendiente",
-      { currentTotal: 3000, unitPrice: 1000, penaltyAmount: 250, amountPaid: 1500 },
-      { newTotal: 2250, nonRetainedAmount: 750, pendingBalance: 750, refundableSurplus: 0 },
-    ],
-    [
-      "Escenario 2: retención del 100 % del lugar",
-      { currentTotal: 6000, unitPrice: 2000, penaltyAmount: 2000, amountPaid: 6000 },
-      { newTotal: 6000, nonRetainedAmount: 0, pendingBalance: 0, refundableSurplus: 0 },
-    ],
-    [
-      "Escenario 3: sin retención",
-      { currentTotal: 3000, unitPrice: 1000, penaltyAmount: 0, amountPaid: 1000 },
-      { newTotal: 2000, nonRetainedAmount: 1000, pendingBalance: 1000, refundableSurplus: 0 },
-    ],
-    [
-      "Escenario 4: liquidada → saldo a devolver",
-      { currentTotal: 3000, unitPrice: 1000, penaltyAmount: 250, amountPaid: 3000 },
-      { newTotal: 2250, nonRetainedAmount: 750, pendingBalance: 0, refundableSurplus: 750 },
-    ],
-    [
-      "el nuevo total nunca es negativo",
-      { currentTotal: 500, unitPrice: 1000, penaltyAmount: 0, amountPaid: 0 },
-      { newTotal: 0, pendingBalance: 0, refundableSurplus: 0 },
-    ],
-  ];
-  for (const [label, input, expected] of cases) {
-    it(label, () => {
-      const summary = summarizeCompanionDrop(input);
-      for (const [key, value] of Object.entries(expected)) {
-        assert.equal(summary[key as keyof typeof summary], value, key);
-      }
-      assert.equal(summary.amountPaid, input.amountPaid); // lo abonado no cambia
-    });
-  }
-
-  it("retenciones acumuladas: lo que el total excede al precio pactado × lugares apartados", () => {
-    assert.equal(getRetainedPenaltyTotal({ totalPrice: 2250, unitPrice: 1000, groupSize: 2 }), 250);
-    assert.equal(getRetainedPenaltyTotal({ totalPrice: 3000, unitPrice: 1000, groupSize: 3 }), 0);
-    // Un lugar sin registrar no es retención: se cobra a precio pactado.
-    assert.equal(getRetainedPenaltyTotal({ totalPrice: 2000, unitPrice: 1000, groupSize: 2 }), 0);
+// Libro contable de la reserva (2026-11-24): ecuación única.
+describe("computeBookingLedger (ecuación única del libro contable)", () => {
+  const payment = (id: string, amount: number, type = "PAYMENT", voidedPaymentId?: string) => ({
+    id,
+    type,
+    amount,
+    voidedPaymentId: voidedPaymentId ?? null,
   });
 
-  it("saldo a devolver: lo abonado que excede al total", () => {
-    assert.equal(getRefundableSurplus({ amountPaid: 3000, totalPrice: 2250 }), 750);
-    assert.equal(getRefundableSurplus({ amountPaid: 1500, totalPrice: 2250 }), 0);
+  it("obligación = lugares × precio pactado + cargos vigentes; caja = abonos vigentes − devoluciones", () => {
+    const ledger = computeBookingLedger({
+      status: "PENDING",
+      seats: 1,
+      unitPrice: 100,
+      charges: [
+        { amount: 30, voidedAt: null },
+        { amount: 99, voidedAt: "2026-11-24T10:00:00.000Z" },
+      ],
+      payments: [payment("p1", 200), payment("r1", -70, "REFUND")],
+    });
+    assert.equal(ledger.baseActive, 100);
+    assert.equal(ledger.chargesTotal, 30);
+    assert.equal(ledger.totalObligation, 130);
+    assert.equal(ledger.paymentsTotal, 200);
+    assert.equal(ledger.refundsTotal, 70);
+    assert.equal(ledger.netPaid, 130);
+    assert.equal(ledger.balance, 0);
+    assert.equal(ledger.refundableSurplus, 0);
+  });
+
+  it("un abono anulado (VOID) no cuenta; saldo negativo = saldo a favor", () => {
+    const ledger = computeBookingLedger({
+      status: "CONFIRMED",
+      seats: 1,
+      unitPrice: 100,
+      charges: [],
+      payments: [payment("p1", 150), payment("p2", 50), payment("v1", -50, "VOID", "p2")],
+    });
+    assert.equal(ledger.paymentsTotal, 150);
+    assert.equal(ledger.netPaid, 150);
+    assert.equal(ledger.balance, -50);
+    assert.equal(ledger.refundableSurplus, 50);
+  });
+
+  it("una reserva CANCELLED ya no tiene lugares: su obligación son solo sus cargos", () => {
+    const ledger = computeBookingLedger({
+      status: "CANCELLED",
+      seats: 3,
+      unitPrice: 100,
+      charges: [{ amount: 40, voidedAt: null }],
+      payments: [payment("p1", 100), payment("r1", -60, "REFUND")],
+    });
+    assert.equal(ledger.seats, 0);
+    assert.equal(ledger.totalObligation, 40);
+    assert.equal(ledger.balance, 0);
   });
 });

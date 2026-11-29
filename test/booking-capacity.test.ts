@@ -97,6 +97,9 @@ function fakeTransaction(opts: FakeOptions = {}) {
       magicTokens: {
         findFirst: async () => ({ id: "mt-1", numberPassengers: 2 }),
       },
+      // Libro contable de la reserva (recálculo tras agregar el lugar): sin cargos ni pagos.
+      bookingCharges: { findMany: async () => [] },
+      payments: { findMany: async () => [] },
     },
   };
 
@@ -289,6 +292,7 @@ describe("Cupo y sobreventa", () => {
       tourId: TOUR_ID,
       status: "PENDING",
       totalPrice: 2000,
+      unitPrice: 1000,
       amountPaid: 0,
       paymentStatus: "PENDING",
       // Lo que relee BookingStatusService.syncStatus al final de la transacción.

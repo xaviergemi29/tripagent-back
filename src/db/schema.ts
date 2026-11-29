@@ -13,6 +13,8 @@ import {
   uniqueIndex,
   index,
   date,
+  check,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type { LayoutMap } from "../shared/utils/vehicle-layout.util.js";
 import { LODGING_ROOM_STATUSES, LODGING_ROOM_TYPES } from "../shared/constants/domain.constants.js";
@@ -30,6 +32,13 @@ export const PAYMENT_METHOD = pgEnum("payment_method", ["CASH", "TRANSFER", "CAR
 export const PAYMENT_TYPE = pgEnum("payment_type", [
   "PAYMENT", // Entrada de dinero
   "REFUND", // Salida de dinero (Reembolso)
+  // Contra-asiento de un abono anulado (`voidedPaymentId`, migración `0047`).
+  "VOID",
+]);
+
+// Cargos de una reserva distintos al precio de los lugares (libro `booking_charges`)
+export const BOOKING_CHARGE_TYPE = pgEnum("booking_charge_type", [
+  "CANCELLATION_RETENTION", // Retención por cancelar lugares (baja de acompañante o cancelación)
 ]);
 
 export const TOUR_MODALITIES = pgEnum("transport_modality", [
@@ -365,9 +374,9 @@ export const bookings = pgTable(
     currency: CURRENCIES("currency").default("MXN").notNull(),
     totalPrice: numeric("total_price", { precision: 10, scale: 2, mode: "number" }).notNull(),
     // Precio pactado por lugar (precio del tour al apartar; 2026-11-17). Las altas, bajas y lugares
-    // liberados usan este precio, nunca el total ya ajustado ni el precio actual del tour. Nulo en
-    // reservas anteriores a la columna que la migración no pudo calcular: se usa total ÷ lugares.
-    unitPrice: numeric("unit_price", { precision: 10, scale: 2, mode: "number" }),
+    // liberados usan este precio, nunca el total ya ajustado ni el precio actual del tour. Obligatorio
+    // desde la migración `0047` (todas las reservas lo tenían): solo lo escribe el apartado.
+    unitPrice: numeric("unit_price", { precision: 10, scale: 2, mode: "number" }).notNull(),
     amountPaid: numeric("amount_paid", { precision: 10, scale: 2, mode: "number" })
       .default(0)
       .notNull(),
@@ -532,6 +541,8 @@ export const payments = pgTable(
 
     // Para folios de transferencia, IDs de MercadoPago, o notas del operador (Ej. "Recibió billete falso")
     referenceInfo: text("reference_info"),
+    // Abono que este movimiento anula (tipo VOID). Una sola anulación por abono (índice único parcial).
+    voidedPaymentId: uuid("voided_payment_id").references((): AnyPgColumn => payments.id),
 
     createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
       .defaultNow()
@@ -540,6 +551,58 @@ export const payments = pgTable(
   (table) => [
     // Libro de una reserva: SUM(amount) en cada abono/anulación e historial ordenado por fecha.
     index("idx_payments_booking_created").on(table.bookingId, table.createdAt),
+    uniqueIndex("idx_payments_unique_voided_payment")
+      .on(table.voidedPaymentId)
+      .where(sql`${table.voidedPaymentId} IS NOT NULL`),
+  ],
+);
+
+// ============================================================================
+// 8b. BOOKING_CHARGES (cargos de la reserva: retenciones por cancelación)
+// ============================================================================
+// Libro de solo inserción a nivel reserva: el total de la reserva = lugares apartados × precio
+// pactado + cargos vigentes (`voidedAt IS NULL`). `bookings.totalPrice` es su caché recalculada.
+export const bookingCharges = pgTable(
+  "booking_charges",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agencyId: uuid("agency_id")
+      .references(() => agencies.id, { onDelete: "cascade" })
+      .notNull(),
+    bookingId: uuid("booking_id")
+      .references(() => bookings.id, { onDelete: "cascade" })
+      .notNull(),
+    // Pasajero que originó el cargo (baja de un acompañante); nulo en cargos de toda la reserva.
+    bookingPassengerId: uuid("booking_passenger_id").references(() => bookingPassengers.id, {
+      onDelete: "set null",
+    }),
+    type: BOOKING_CHARGE_TYPE("type").notNull(),
+    // Monto en la moneda del tour, siempre positivo.
+    amount: numeric("amount", { precision: 10, scale: 2, mode: "number" }).notNull(),
+    // Equivalente en pesos al momento del cargo (tours USD); nulo en MXN.
+    collectedMxnEquivalent: numeric("collected_mxn_equivalent", {
+      precision: 12,
+      scale: 2,
+      mode: "number",
+    }),
+    reason: varchar("reason", { length: 300 }),
+    createdByUserId: uuid("created_by_user_id").references(() => agencyUsers.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    // Anulación del cargo (no se borra): quién, cuándo y por qué.
+    voidedAt: timestamp("voided_at", { mode: "string", withTimezone: true }),
+    voidedByUserId: uuid("voided_by_user_id").references(() => agencyUsers.id, {
+      onDelete: "set null",
+    }),
+    voidedReason: varchar("voided_reason", { length: 300 }),
+  },
+  (table) => [
+    index("idx_booking_charges_booking_created").on(table.bookingId, table.createdAt),
+    index("idx_booking_charges_agency").on(table.agencyId),
+    check("booking_charges_amount_positive", sql`${table.amount} > 0`),
   ],
 );
 
@@ -757,7 +820,7 @@ export const tourHotelRoomAssignments = pgTable(
   ],
 );
 
-export const paymentsRelations = relations(payments, ({ one }) => ({
+export const paymentsRelations = relations(payments, ({ one, many }) => ({
   booking: one(bookings, {
     fields: [payments.bookingId],
     references: [bookings.id],
@@ -768,6 +831,35 @@ export const paymentsRelations = relations(payments, ({ one }) => ({
   }),
   createdByUser: one(agencyUsers, {
     fields: [payments.createdByUserId],
+    references: [agencyUsers.id],
+  }),
+  voidedPayment: one(payments, {
+    fields: [payments.voidedPaymentId],
+    references: [payments.id],
+    relationName: "payment_void",
+  }),
+  voids: many(payments, { relationName: "payment_void" }),
+}));
+
+export const bookingChargesRelations = relations(bookingCharges, ({ one }) => ({
+  booking: one(bookings, {
+    fields: [bookingCharges.bookingId],
+    references: [bookings.id],
+  }),
+  agency: one(agencies, {
+    fields: [bookingCharges.agencyId],
+    references: [agencies.id],
+  }),
+  bookingPassenger: one(bookingPassengers, {
+    fields: [bookingCharges.bookingPassengerId],
+    references: [bookingPassengers.id],
+  }),
+  createdByUser: one(agencyUsers, {
+    fields: [bookingCharges.createdByUserId],
+    references: [agencyUsers.id],
+  }),
+  voidedByUser: one(agencyUsers, {
+    fields: [bookingCharges.voidedByUserId],
     references: [agencyUsers.id],
   }),
 }));
@@ -796,6 +888,7 @@ export const bookingsRelations = relations(bookings, ({ one, many }) => ({
     references: [magicTokens.bookingId],
   }),
   payments: many(payments),
+  charges: many(bookingCharges),
 }));
 
 // Relaciones Inversas para Travelers (Un viajero puede tener muchas reservas)

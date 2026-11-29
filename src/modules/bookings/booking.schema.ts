@@ -8,8 +8,13 @@ import {
   isFutureDate,
 } from "../../shared/utils/mexico-date.util.js";
 import { baseTravelerSchema } from "../travelers/travelers.schema.js";
-import { PASSENGER_TYPE } from "../../db/schema.js";
-import { PASSENGER_ROLE, PASSENGER_ROLES } from "../../shared/constants/domain.constants.js";
+import { PASSENGER_TYPE, PAYMENT_METHOD } from "../../db/schema.js";
+import {
+  CANCELLATION_RESOLUTION_TYPES,
+  PASSENGER_ROLE,
+  PASSENGER_ROLES,
+} from "../../shared/constants/domain.constants.js";
+import { hasAtMostDecimals } from "../../shared/utils/money.util.js";
 import {
   optionalPhoneSchema,
   phoneCountrySchema,
@@ -151,8 +156,70 @@ export const bookingByIdParamsSchema = z.object({
   bookingId: z.uuid("ID de la reserva inválido"),
 });
 
-export const cancelFullBookingBodySchema = z.object({
-  penaltyAmount: z.number().min(0, "La penalización no puede ser un valor negativo").default(0),
+const moneyAmount = (label: string) =>
+  z
+    .number(`${label} debe ser un número`)
+    .refine((value) => hasAtMostDecimals(value, 2), `${label} admite máximo 2 decimales`);
+
+/**
+ * Resolución del dinero abonado al cancelar lugares (baja de acompañante y cancelación total; libro
+ * contable). Retención (cargo `CANCELLATION_RETENTION`) y devolución (REFUND en el libro de pagos,
+ * en el mismo momento) son combinables; `resolutionType` es el preset de la interfaz. Topes, montos
+ * obligatorios y equivalentes en pesos (tours USD) los valida `BookingLedgerService` (400).
+ */
+export const cancellationResolutionBodySchema = z.object({
+  resolutionType: z.enum(CANCELLATION_RESOLUTION_TYPES).optional(),
+  retentionAmount: moneyAmount("La retención")
+    .min(0, "La retención no puede ser negativa")
+    .optional(),
+  // Pesos que equivalen a la retención (tours USD con retención > 0).
+  retentionMxnEquivalent: moneyAmount("El equivalente en pesos")
+    .positive("El equivalente en pesos debe ser mayor a 0")
+    .optional(),
+  refund: z
+    .object({
+      amount: moneyAmount("La devolución").positive("La devolución debe ser mayor a 0"),
+      method: z.enum(PAYMENT_METHOD.enumValues, "Método de devolución requerido"),
+      referenceInfo: z
+        .string()
+        .trim()
+        .max(500, "La referencia admite máximo 500 caracteres")
+        .optional(),
+      // Tours USD: pesos devueltos y tipo de cambio (como en los pagos).
+      collectedAmount: moneyAmount("El monto en pesos")
+        .positive("El monto en pesos debe ser mayor a 0")
+        .optional(),
+      exchangeRate: z
+        .number()
+        .positive("El tipo de cambio debe ser mayor a 0")
+        .refine(
+          (value) => hasAtMostDecimals(value, 4),
+          "El tipo de cambio admite máximo 4 decimales",
+        )
+        .optional(),
+    })
+    .optional(),
+  reason: z.string().trim().max(300, "El motivo admite máximo 300 caracteres").optional(),
+});
+
+export const cancelFullBookingBodySchema = cancellationResolutionBodySchema;
+
+/** Promoción de un acompañante adulto a titular de la reserva. */
+export const promoteTitularBodySchema = z.object({
+  travelerId: z.uuid("ID de viajero inválido"),
+});
+
+export const voidChargeParamsSchema = z.object({
+  id: z.uuid("ID de reserva inválido"),
+  chargeId: z.uuid("ID de cargo inválido"),
+});
+
+export const voidChargeBodySchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Debes proporcionar un motivo de anulación")
+    .max(300, "El motivo admite máximo 300 caracteres"),
 });
 
 /**
@@ -212,6 +279,8 @@ export const transferPassengerBodySchema = z
   });
 
 export type TransferPassengerBody = z.infer<typeof transferPassengerBodySchema>;
+
+export type CancellationResolutionBody = z.infer<typeof cancellationResolutionBodySchema>;
 
 export type PublicRegisterBody = z.infer<typeof publicRegisterBodySchema>;
 export type CreateReservationBookingBody = z.infer<typeof newReservationBookingSchema>;

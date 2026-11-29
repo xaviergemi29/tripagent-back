@@ -589,13 +589,32 @@ describe("Ciclo de vida del tour", () => {
               id: BOOKING_ID,
               status: "CONFIRMED",
               totalPrice: 2000,
+              unitPrice: 1000,
               amountPaid: 1000,
               paymentStatus: "PARTIAL",
+              tour: {
+                currency: "MXN",
+                departureDateTime: "2099-12-20",
+                returnDate: null,
+                cancelledAt: null,
+                price: 1000,
+                depositPerPerson: 0,
+              },
+              magicToken: { numberPassengers: 2 },
             }),
+          },
+          bookingCharges: { findMany: async () => [] },
+          payments: {
+            findMany: async () => [{ id: "p1", type: "PAYMENT", amount: 1000 }],
           },
         },
         // Candado de la reserva (lockBookingForUpdate).
         select: () => chain([{ id: BOOKING_ID }]),
+        insert: () => ({
+          values: (values: Record<string, unknown>) => ({
+            returning: async () => [{ id: "charge-1", ...values }],
+          }),
+        }),
         update,
       });
 
@@ -603,8 +622,8 @@ describe("Ciclo de vida del tour", () => {
         method: "PATCH",
         url: `/api/bookings/${BOOKING_ID}/cancel-full`,
         cookies: cookies(),
-        // Retención = lo abonado: cuando cancela el cliente no puede ser menor (2026-11-17).
-        payload: { penaltyAmount: 1000 },
+        // Cancelación total: retención + devolución = lo abonado (libro contable).
+        payload: { resolutionType: "RETAIN_PENALTY", retentionAmount: 1000 },
       });
 
       assert.equal(res.statusCode, 200);

@@ -372,8 +372,8 @@ export class TourService {
    * bloqueada:
    * - guarda `cancelledAt`, el motivo y la nota (el tour pasa a CANCELADO: Modo Auditoría y fuera del
    *   folleto);
-   * - cancela todas las reservas no canceladas con penalización $0 (`applyFullCancellation`: libera
-   *   asientos y deja todo lo abonado como saldo a reembolsar).
+   * - cancela todas las reservas no canceladas sin cargos (`applyFullCancellation`: libera asientos
+   *   y deja todo lo abonado como saldo a reembolsar).
    * Rechaza (409) un tour ya cancelado o FINALIZADO. Un tour EN CURSO sí se puede cancelar (p. ej.
    * cierre carretero el día de salida).
    */
@@ -415,12 +415,7 @@ export class TourService {
         .where(and(eq(tours.id, id), eq(tours.agencyId, agencyId)));
 
       const activeBookings = await tx
-        .select({
-          id: bookings.id,
-          totalPrice: bookings.totalPrice,
-          amountPaid: bookings.amountPaid,
-          paymentStatus: bookings.paymentStatus,
-        })
+        .select({ id: bookings.id })
         .from(bookings)
         .where(
           and(
@@ -432,9 +427,9 @@ export class TourService {
 
       let refundableTotal = 0;
       for (const booking of activeBookings) {
-        // La agencia cancela: no hay penalización, se devuelve todo lo abonado.
-        const summary = await BookingService.applyFullCancellation(tx, booking, 0);
-        refundableTotal += summary.surplusAmount;
+        // La agencia cancela: sin cargos, todo lo abonado queda como saldo a favor del cliente.
+        const ledger = await BookingService.applyFullCancellation(tx, booking.id);
+        refundableTotal += ledger.refundableSurplus;
       }
 
       return {

@@ -330,6 +330,13 @@
       "when": 1795555297180,
       "tag": "0046_outstanding_kronos",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1795573458280,
+      "tag": "0047_wild_blue_shield",
+      "breakpoints": true
     }
   ]
 }

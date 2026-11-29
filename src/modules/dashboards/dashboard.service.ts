@@ -6,19 +6,17 @@ import { getVehicleCapacity } from "../../shared/utils/vehicle-layout.util.js";
 import {
   getBookingFormStatus,
   getExpectedGroupSize,
-  getRefundableSurplus,
   getRequiredDeposit,
-  getRetainedPenaltyTotal,
   getSellableCapacity,
   isDepositCovered,
-  resolveAgreedUnitPrice,
   sumOccupiedSeats,
 } from "../../shared/utils/booking-rules.util.js";
 import { PASSENGER_ROLE } from "../../shared/constants/domain.constants.js";
 import { findBoardingPoint } from "../../shared/utils/boarding-point.util.js";
-import { summarizeRefunds } from "../../shared/utils/refund.util.js";
+import { computeBookingLedger, summarizeRefunds } from "../../shared/utils/booking-ledger.util.js";
 import { NotFoundError } from "../../shared/errors/domain-errors.js";
 import { describeStaffShare } from "../../shared/utils/staff-share.util.js";
+import { isMinorPassenger } from "../../shared/utils/mexico-date.util.js";
 
 export class DashboardService {
   static async getTourDashboard(agencyId: string, tourId: string) {
@@ -57,6 +55,8 @@ export class DashboardService {
                 id: true,
                 fullName: true,
                 whatsappPhone: true,
+                // Solo para calcular `isMinor`; la fecha no se envía.
+                birthDate: true,
               },
             },
           },
@@ -67,6 +67,26 @@ export class DashboardService {
           // Solo el nombre de quien registró el abono: antes se cargaba la fila completa del
           // usuario, incluido su hash de contraseña.
           with: { createdByUser: { columns: { fullName: true } } },
+        },
+        // Cargos de la reserva (retenciones), con autor y pasajero que los originó.
+        charges: {
+          columns: {
+            id: true,
+            type: true,
+            amount: true,
+            collectedMxnEquivalent: true,
+            reason: true,
+            createdAt: true,
+            voidedAt: true,
+          },
+          orderBy: (charges, { asc }) => [asc(charges.createdAt)],
+          with: {
+            createdByUser: { columns: { fullName: true } },
+            bookingPassenger: {
+              columns: { id: true },
+              with: { traveler: { columns: { fullName: true } } },
+            },
+          },
         },
       },
     });
@@ -96,6 +116,7 @@ export class DashboardService {
               orderBy: (payments, { desc }) => [desc(payments.createdAt)],
               with: { createdByUser: { columns: { fullName: true } } },
             },
+            charges: { columns: { amount: true, voidedAt: true, collectedMxnEquivalent: true } },
           },
         });
 
@@ -105,7 +126,9 @@ export class DashboardService {
       id: payment.id,
       amount: Number(payment.amount),
       method: payment.method as "CASH" | "TRANSFER" | "CARD" | "OTHER",
-      type: payment.type as "PAYMENT" | "REFUND",
+      type: payment.type,
+      // Abono que anula este movimiento (solo en `type: VOID`).
+      voidedPaymentId: payment.voidedPaymentId ?? null,
       createdAt: payment.createdAt,
       referenceInfo: payment.referenceInfo || null,
       registeredBy: payment?.createdByUser?.fullName || null,
@@ -131,6 +154,33 @@ export class DashboardService {
     // Logística: Solo contamos a los que tienen derecho a asiento (han pagado)
     let eligibleForSeatCount = 0;
     let assignedSeatsCount = 0;
+
+    // Corte de caja del tour (libro contable, decisión 11): obligaciones (lugares y retenciones)
+    // separadas de la caja (abonos y devoluciones), de TODAS las reservas no borradas del tour.
+    const cashSummary = {
+      seatObligations: 0,
+      retentionCharges: 0,
+      paymentsIn: 0,
+      refundsOut: 0,
+    };
+    const cashSummaryMxn = { retentionCharges: 0, paymentsIn: 0, refundsOut: 0 };
+    for (const booking of tourBookings) {
+      const ledger = computeBookingLedger({
+        status: booking.status,
+        seats: booking.magicToken?.numberPassengers,
+        unitPrice: booking.unitPrice,
+        charges: booking.charges ?? [],
+        payments: booking.payments ?? [],
+      });
+      cashSummary.seatObligations += ledger.baseActive;
+      cashSummary.retentionCharges += ledger.chargesTotal;
+      cashSummary.paymentsIn += ledger.paymentsTotal;
+      cashSummary.refundsOut += ledger.refundsTotal;
+      cashSummaryMxn.retentionCharges += ledger.mxn.chargesTotal;
+      cashSummaryMxn.paymentsIn += ledger.mxn.paymentsTotal;
+      cashSummaryMxn.refundsOut += ledger.mxn.refundsTotal;
+    }
+    const roundCash = (value: number) => Math.round(value * 100) / 100;
 
     const groupedTravelers = [];
     const cancelledTravelers = [];
@@ -180,14 +230,15 @@ export class DashboardService {
 
       // Del estado de la reserva, no del viajero (CRM compartido entre reservas).
       const formStatus = getBookingFormStatus(booking);
-      // Precio pactado por lugar (`bookings.unitPrice`; respaldo total ÷ lugares), el mismo que usan
-      // las altas y bajas de lugares.
-      const unitPrice = resolveAgreedUnitPrice({
+      // Libro contable de la reserva: ecuación única (lugares × precio pactado + cargos − pagado neto).
+      const ledger = computeBookingLedger({
+        status: booking.status,
+        seats: booking.magicToken?.numberPassengers,
         unitPrice: booking.unitPrice,
-        totalPrice,
-        numberPassengers: booking.magicToken?.numberPassengers,
-        tourPrice: baseTourPrice,
+        charges: booking.charges ?? [],
+        payments: booking.payments ?? [],
       });
+      const unitPrice = ledger.unitPrice;
 
       // 4.1 Mapeo de Acompañantes
       const mappedCompanions = activePassengers
@@ -203,6 +254,12 @@ export class DashboardService {
           boardingPoint: comp.boardingPoint || null,
           // Punto configurado del tour (ubicación y hora); misma regla que el manifiesto.
           boardingPointDetails: toBoardingPointDetails(comp.boardingPoint),
+          // Menor (CHILD o < 18 hoy por fecha de nacimiento; sin fecha cuenta como adulto): el paso
+          // "nuevo titular" lo muestra deshabilitado, igual que lo rechaza `PATCH /bookings/:id/titular`.
+          isMinor: isMinorPassenger({
+            passengerType: comp.passengerType,
+            birthDate: comp.traveler.birthDate,
+          }),
         }));
 
       // 4.2 Mapeo de Pagos
@@ -220,12 +277,9 @@ export class DashboardService {
       });
 
       const balance = Math.max(0, totalPrice - amountPaid);
-      // Bajas de acompañantes (FLUJO-RES-004, 2026-11-17): retenciones acumuladas en el total y saldo
-      // a devolver al titular. Solo en reservas activas (una cancelada tiene su propia retención).
-      const retainedPenaltyTotal = isCancelled
-        ? 0
-        : getRetainedPenaltyTotal({ totalPrice, unitPrice, groupSize: expectedGroupSize });
-      const refundableSurplus = isCancelled ? 0 : getRefundableSurplus({ amountPaid, totalPrice });
+      // Compatibilidad: retenciones = cargos vigentes; saldo a favor = lo que falta devolver.
+      const retainedPenaltyTotal = ledger.chargesTotal;
+      const refundableSurplus = ledger.refundableSurplus;
 
       // 4.3 Mapeo del Titular
       const titularGroupRow = {
@@ -256,6 +310,28 @@ export class DashboardService {
         retainedPenaltyTotal,
         refundableSurplus,
         equivalentMXN: totalEquivalentMXN > 0 ? totalEquivalentMXN : null,
+        ledger: {
+          seats: ledger.seats,
+          unitPrice: ledger.unitPrice,
+          baseActive: ledger.baseActive,
+          charges: (booking.charges ?? []).map((charge) => ({
+            id: charge.id,
+            type: charge.type,
+            amount: Number(charge.amount),
+            mxnEquivalent:
+              charge.collectedMxnEquivalent !== null ? Number(charge.collectedMxnEquivalent) : null,
+            reason: charge.reason ?? null,
+            passengerName: charge.bookingPassenger?.traveler.fullName ?? null,
+            createdAt: charge.createdAt,
+            createdBy: charge.createdByUser?.fullName ?? null,
+            voidedAt: charge.voidedAt ?? null,
+          })),
+          chargesTotal: ledger.chargesTotal,
+          totalObligation: ledger.totalObligation,
+          netPaid: ledger.netPaid,
+          balance: ledger.balance,
+          refundableSurplus: ledger.refundableSurplus,
+        },
 
         payments: mappedPayments,
         companions: mappedCompanions,
@@ -265,15 +341,19 @@ export class DashboardService {
     }
 
     // 4.4 Reembolsos (decisión del PM, 2026-11-14): reservas canceladas con dinero abonado. El saldo
-    // a reembolsar es lo pagado neto menos la penalización retenida (summarizeRefunds, única regla).
+    // a reembolsar es el saldo a favor del libro contable (`summarizeRefunds`).
     const refunds = cancelledBookings
       .map((booking) => ({
         booking,
-        summary: summarizeRefunds({
-          amountPaid: booking.amountPaid,
-          totalPrice: booking.totalPrice,
-          payments: booking.payments,
-        }),
+        summary: summarizeRefunds(
+          computeBookingLedger({
+            status: booking.status,
+            seats: booking.magicToken?.numberPassengers,
+            unitPrice: booking.unitPrice,
+            charges: booking.charges ?? [],
+            payments: booking.payments,
+          }),
+        ),
       }))
       .filter(({ summary }) => summary.paidAmount > 0)
       .map(({ booking, summary }) => ({
@@ -331,6 +411,22 @@ export class DashboardService {
           unassigned: eligibleForSeatCount - assignedSeatsCount,
         },
         pendingValidations: pendingValidationsCount,
+        cashSummary: {
+          seatObligations: roundCash(cashSummary.seatObligations),
+          retentionCharges: roundCash(cashSummary.retentionCharges),
+          paymentsIn: roundCash(cashSummary.paymentsIn),
+          refundsOut: roundCash(cashSummary.refundsOut),
+          netCollected: roundCash(cashSummary.paymentsIn - cashSummary.refundsOut),
+          // Tours USD: los mismos movimientos en los pesos registrados (sin lugares: no tienen TC).
+          mxn: isTourUSD
+            ? {
+                retentionCharges: roundCash(cashSummaryMxn.retentionCharges),
+                paymentsIn: roundCash(cashSummaryMxn.paymentsIn),
+                refundsOut: roundCash(cashSummaryMxn.refundsOut),
+                netCollected: roundCash(cashSummaryMxn.paymentsIn - cashSummaryMxn.refundsOut),
+              }
+            : null,
+        },
       },
 
       // Lugares de staff: tope de asientos que el operador puede bloquear en el croquis.

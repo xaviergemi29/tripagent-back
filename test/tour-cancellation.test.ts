@@ -3,8 +3,16 @@ import assert from "node:assert/strict";
 import { getTableName, type Table } from "drizzle-orm";
 import { db } from "../src/db/index.js";
 import { getTourTemporalStatus } from "../src/shared/utils/tour-status.util.js";
-import { summarizeRefunds } from "../src/shared/utils/refund.util.js";
-import { AGENCY_A, USER_A, chain, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
+import { computeBookingLedger, summarizeRefunds } from "../src/shared/utils/booking-ledger.util.js";
+import {
+  AGENCY_A,
+  USER_A,
+  chain,
+  createTestApp,
+  rowMatches,
+  sessionCookie,
+  type TestApp,
+} from "./helpers.js";
 
 // Decisiones del PM (2026-11-14): "Pausado" no existe en el MVP; cancelar un tour es definitivo,
 // cancela todas las reservas sin penalización y obliga a reembolsar lo abonado. En un tour
@@ -17,7 +25,7 @@ const BOOKING_ID = "c5c5c5c5-c5c5-4c5c-8c5c-c5c5c5c5c5c5";
  * Transacción falsa: cada `select` devuelve, en orden, el resultado indicado; cada
  * `update(tabla).set(valores)` queda registrado.
  */
-function fakeTransaction(selectResults: unknown[]) {
+function fakeTransaction(selectResults: unknown[], ledger: Record<string, number> = {}) {
   let call = 0;
   const updates: { table: string; values: Record<string, unknown> }[] = [];
   const tx = {
@@ -28,6 +36,23 @@ function fakeTransaction(selectResults: unknown[]) {
         return chain(undefined);
       },
     }),
+    query: {
+      bookings: {
+        findFirst: async () => ({
+          status: "CANCELLED",
+          unitPrice: 1000,
+          magicToken: { numberPassengers: 2 },
+          tour: { price: 1000, depositPerPerson: 0 },
+        }),
+      },
+      bookingCharges: { findMany: async () => [] },
+      payments: {
+        findMany: async ({ where }: { where: never }) =>
+          Object.entries(ledger)
+            .filter(([bookingId]) => rowMatches(where, { bookingId }))
+            .map(([bookingId, amount]) => ({ id: `p-${bookingId}`, type: "PAYMENT", amount })),
+      },
+    },
   };
   mock.method(db, "transaction", (async (fn: (t: unknown) => unknown) => fn(tx)) as never);
   return { updates };
@@ -41,54 +66,47 @@ describe("Regla del estado temporal: CANCELADO = cancelado por la agencia", () =
   });
 });
 
-describe("summarizeRefunds: saldo a reembolsar (única regla)", () => {
-  it("cancelado por la agencia ($0 de retención): se reembolsa todo lo abonado", () => {
-    assert.deepEqual(
-      summarizeRefunds({
-        amountPaid: 2000,
-        totalPrice: 0,
-        payments: [{ type: "PAYMENT", amount: 2000 }],
+describe("summarizeRefunds: saldo a reembolsar (libro contable)", () => {
+  const cancelled = (payments: { id: string; type: string; amount: number }[]) =>
+    summarizeRefunds(
+      computeBookingLedger({
+        status: "CANCELLED",
+        seats: 2,
+        unitPrice: 1000,
+        charges: [],
+        payments,
       }),
-      {
-        paidAmount: 2000,
-        retainedAmount: 0,
-        refundedAmount: 0,
-        refundableAmount: 2000,
-        refundStatus: "PENDING",
-      },
     );
+
+  it("cancelado por la agencia (sin cargos): se reembolsa todo lo abonado", () => {
+    assert.deepEqual(cancelled([{ id: "p1", type: "PAYMENT", amount: 2000 }]), {
+      paidAmount: 2000,
+      retainedAmount: 0,
+      refundedAmount: 0,
+      refundableAmount: 2000,
+      refundStatus: "PENDING",
+    });
   });
 
   it("devolución parcial y luego total", () => {
-    const partial = summarizeRefunds({
-      amountPaid: 1200,
-      totalPrice: 0,
-      payments: [
-        { type: "PAYMENT", amount: 2000 },
-        { type: "REFUND", amount: -800, referenceInfo: "SPEI Ref: 98123" },
-      ],
-    });
+    const partial = cancelled([
+      { id: "p1", type: "PAYMENT", amount: 2000 },
+      { id: "r1", type: "REFUND", amount: -800 },
+    ]);
     assert.equal(partial.paidAmount, 2000);
     assert.equal(partial.refundableAmount, 1200);
     assert.equal(partial.refundStatus, "PENDING");
 
-    const done = summarizeRefunds({
-      amountPaid: 0,
-      totalPrice: 0,
-      payments: [
-        { type: "PAYMENT", amount: 2000 },
-        { type: "REFUND", amount: -2000, referenceInfo: "SPEI Ref: 98123" },
-      ],
-    });
+    const done = cancelled([
+      { id: "p1", type: "PAYMENT", amount: 2000 },
+      { id: "r1", type: "REFUND", amount: -2000 },
+    ]);
     assert.equal(done.refundStatus, "COMPLETED");
     assert.equal(done.refundedAmount, 2000);
   });
 
   it("sin dinero abonado no hay nada que reembolsar", () => {
-    assert.equal(
-      summarizeRefunds({ amountPaid: 0, totalPrice: 0, payments: [] }).refundStatus,
-      "NONE",
-    );
+    assert.equal(cancelled([]).refundStatus, "NONE");
   });
 });
 
@@ -123,7 +141,7 @@ describe("POST /api/tours/:id/cancel (cancelación por la agencia)", () => {
   ];
 
   it("guarda motivo y nota, y cancela todas las reservas sin penalización", async () => {
-    const { updates } = fakeTransaction([[upcomingTour], activeBookings]);
+    const { updates } = fakeTransaction([[upcomingTour], activeBookings], { b1: 2000, b2: 1500 });
 
     const res = await cancel({ reason: "WEATHER", note: "  Pronóstico de tormenta  " });
 
@@ -143,11 +161,13 @@ describe("POST /api/tours/:id/cancel (cancelación por la agencia)", () => {
     assert.equal(tourUpdate.values.updatedByUserId, USER_A); // quién canceló el tour
 
     const bookingUpdates = updates.filter((u) => u.table === "bookings");
-    assert.equal(bookingUpdates.length, 3);
-    for (const update of bookingUpdates) {
-      assert.equal(update.values.status, "CANCELLED");
-      assert.equal(update.values.totalPrice, 0); // sin penalización: se reembolsa todo
-    }
+    const statusUpdates = bookingUpdates.filter((u) => "status" in u.values);
+    const ledgerUpdates = bookingUpdates.filter((u) => "totalPrice" in u.values);
+    assert.equal(statusUpdates.length, 3);
+    assert.equal(ledgerUpdates.length, 3);
+    for (const update of statusUpdates) assert.equal(update.values.status, "CANCELLED");
+    // Sin cargos: la obligación queda en $0 y todo lo abonado es saldo a favor.
+    for (const update of ledgerUpdates) assert.equal(update.values.totalPrice, 0);
     // Pasajeros cancelados y asientos liberados.
     const passengerUpdates = updates.filter((u) => u.table === "booking_passengers");
     assert.equal(passengerUpdates.length, 3);
@@ -199,8 +219,14 @@ describe("Pagos en un tour cancelado: solo reembolsos", () => {
   });
   afterEach(() => mock.restoreAll());
 
-  /** Libro de pagos en memoria de una reserva cancelada por la agencia con $2,000 abonados. */
-  function cancelledLedger({ tourCancelled = true }: { tourCancelled?: boolean } = {}) {
+  /**
+   * Libro de pagos en memoria de una reserva cancelada con $2,000 abonados (por la agencia, o por
+   * el cliente con `retention` retenida como cargo).
+   */
+  function cancelledLedger({
+    tourCancelled = true,
+    retention = 0,
+  }: { tourCancelled?: boolean; retention?: number } = {}) {
     const booking: Record<string, unknown> = {
       id: BOOKING_ID,
       agencyId: AGENCY_A,
@@ -209,7 +235,9 @@ describe("Pagos en un tour cancelado: solo reembolsos", () => {
       totalPrice: 0,
       amountPaid: 2000,
     };
-    const ledger: { amount: number; type: string }[] = [{ amount: 2000, type: "PAYMENT" }];
+    const ledger: { id: string; amount: number; type: string }[] = [
+      { id: "pay-1", amount: 2000, type: "PAYMENT" },
+    ];
     // `for` = `SELECT … FOR UPDATE` (candado de la reserva, lockBookingForUpdate).
     const thenable = (value: unknown): PromiseLike<unknown> & { for: () => unknown } => ({
       then: (resolve, reject) => Promise.resolve(value).then(resolve, reject),
@@ -222,6 +250,8 @@ describe("Pagos en un tour cancelado: solo reembolsos", () => {
             ...booking,
             tour: {
               cancelledAt: tourCancelled ? "2026-11-14T10:00:00.000Z" : null,
+              currency: "MXN",
+              departureDateTime: "2099-12-20",
               price: 1000,
               depositPerPerson: 0,
             },
@@ -230,12 +260,16 @@ describe("Pagos en un tour cancelado: solo reembolsos", () => {
         },
         // Libro de la reserva (devoluciones previas → estado REFUNDED).
         payments: { findMany: async () => ledger.map((entry) => ({ ...entry })) },
+        bookingCharges: {
+          findMany: async () => (retention > 0 ? [{ amount: retention, voidedAt: null }] : []),
+        },
       },
       insert: () => ({
         values: (row: { amount: number; type: string }) => ({
           returning: async () => {
-            ledger.push(row);
-            return [{ ...row, id: `pay-${ledger.length}` }];
+            const stored = { ...row, id: `pay-${ledger.length + 1}` };
+            ledger.push(stored);
+            return [stored];
           },
         }),
       }),
@@ -263,8 +297,8 @@ describe("Pagos en un tour cancelado: solo reembolsos", () => {
       payload: { method: "TRANSFER", currency: "MXN", ...payload },
     });
 
-  it("reembolso en un tour NO cancelado (canceló el cliente) → 409 sin registrar", async () => {
-    const { ledger } = cancelledLedger({ tourCancelled: false });
+  it("cancelada por el cliente con todo retenido (sin saldo a favor) → reembolso 409", async () => {
+    const { ledger } = cancelledLedger({ tourCancelled: false, retention: 2000 });
 
     const res = await register({ amount: 500, type: "REFUND" });
 
@@ -274,6 +308,14 @@ describe("Pagos en un tour cancelado: solo reembolsos", () => {
       /cuando la agencia cancela el tour o cuando la reserva tiene saldo a devolver/,
     );
     assert.equal(ledger.length, 1);
+  });
+
+  it("cancelada por el cliente con saldo a favor: reembolso permitido hasta ese saldo", async () => {
+    const { booking } = cancelledLedger({ tourCancelled: false, retention: 1500 });
+    assert.equal((await register({ amount: 501, type: "REFUND" })).statusCode, 400);
+    assert.equal((await register({ amount: 500, type: "REFUND" })).statusCode, 201);
+    assert.equal(booking.amountPaid, 1500);
+    assert.equal(booking.paymentStatus, "PAID");
   });
 
   it("un abono nuevo → 409 sin registrar", async () => {
@@ -384,7 +426,7 @@ describe("Magic Link de una reserva cancelada por la agencia", () => {
     assert.ok(!res.body.includes("Nota interna"));
   });
 
-  it("cancelada por el cliente (tour no cancelado): byAgency false y sin montos", async () => {
+  it("cancelada por el cliente (tour no cancelado): byAgency false con montos agregados", async () => {
     mock.method(db.query.magicTokens, "findFirst", (async () =>
       magicToken({ cancelledAt: null }, 0, [])) as never);
 
@@ -393,6 +435,14 @@ describe("Magic Link de una reserva cancelada por la agencia", () => {
     ).json();
 
     assert.equal(body.data.cancellation.byAgency, false);
-    assert.equal(body.data.refund, null);
+    // Decisión 9 del libro contable: también se muestran los montos agregados.
+    assert.deepEqual(body.data.refund, {
+      paidAmount: 0,
+      retainedAmount: 0,
+      refundedAmount: 0,
+      refundableAmount: 0,
+      refundStatus: "NONE",
+    });
+    assert.equal(body.data.statement.balance, 0);
   });
 });

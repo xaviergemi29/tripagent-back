@@ -1,5 +1,4 @@
 import type { PAYMENT_STATUS } from "../../db/schema.js";
-import { isVoidEntry, type LedgerEntry } from "./refund.util.js";
 
 export type PaymentStatus = (typeof PAYMENT_STATUS.enumValues)[number];
 
@@ -19,7 +18,7 @@ const CENT_TOLERANCE = 0.005;
 export function derivePaymentStatus(input: {
   amountPaid: number | string;
   totalPrice: number | string;
-  /** Hay al menos una devolución real (REFUND que no es anulación) en el libro de pagos. */
+  /** Hay al menos una devolución al cliente (REFUND) en el libro de pagos. */
   hasRefund?: boolean;
 }): PaymentStatus {
   const paid = Number(input.amountPaid) || 0;
@@ -29,7 +28,3 @@ export function derivePaymentStatus(input: {
   if (paid + CENT_TOLERANCE >= total) return "PAID";
   return "PARTIAL";
 }
-
-/** ¿El libro de pagos tiene una devolución real al cliente (no una anulación)? */
-export const ledgerHasRefund = (entries: LedgerEntry[]): boolean =>
-  entries.some((entry) => entry.type === "REFUND" && !isVoidEntry(entry));

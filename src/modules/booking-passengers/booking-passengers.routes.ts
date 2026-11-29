@@ -19,15 +19,15 @@ export async function bookingPassengersRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply) => {
-      const { agencyId } = request.user;
+      const { agencyId, id: userId } = request.user;
       const { bookingId, travelerId } = request.params;
-      const { penaltyAmount } = request.body;
 
       const result = await BookingPassengerService.cancelPassenger(
         bookingId,
         travelerId,
-        penaltyAmount,
+        request.body,
         agencyId,
+        userId,
       );
 
       return reply.status(200).send({

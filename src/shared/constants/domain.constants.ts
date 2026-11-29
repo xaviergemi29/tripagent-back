@@ -110,3 +110,13 @@ export const SUBSCRIPTION_CANCELLATION_REASONS = [
   "OTHER",
 ] as const;
 export type SubscriptionCancellationReason = (typeof SUBSCRIPTION_CANCELLATION_REASONS)[number];
+
+// Resolución del dinero abonado al cancelar lugares (baja de acompañante o cancelación total). Es el
+// preset que eligió el operador en la interfaz; los montos de retención y devolución son combinables
+// y los valida el servicio (libro contable de la reserva).
+export const CANCELLATION_RESOLUTION_TYPES = [
+  "TRANSFER_TO_BOOKING",
+  "RETAIN_PENALTY",
+  "REFUND",
+] as const;
+export type CancellationResolutionType = (typeof CANCELLATION_RESOLUTION_TYPES)[number];

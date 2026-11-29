@@ -70,6 +70,15 @@ describe("API en Modo Solo Lectura", () => {
       { method: "POST" as const, url: `/api/bookings/${TOUR_ID}/quick-booking` },
       { method: "POST" as const, url: `/api/payments/${TOUR_ID}/payments` },
       { method: "PATCH" as const, url: `/api/seats/${TOUR_ID}/seats/5` },
+      // Libro contable: bajas, cancelación total, promoción de titular y anulación de cargos/abonos.
+      {
+        method: "PATCH" as const,
+        url: `/api/bookingPassengers/${TOUR_ID}/passengers/${TOUR_ID}/cancel`,
+      },
+      { method: "PATCH" as const, url: `/api/bookings/${TOUR_ID}/cancel-full` },
+      { method: "PATCH" as const, url: `/api/bookings/${TOUR_ID}/titular` },
+      { method: "POST" as const, url: `/api/bookings/${TOUR_ID}/charges/${TOUR_ID}/void` },
+      { method: "POST" as const, url: `/api/payments/${TOUR_ID}/payments/${TOUR_ID}/void` },
       { method: "PATCH" as const, url: "/api/agencies" },
       { method: "PATCH" as const, url: "/api/agencies/policies" },
       { method: "DELETE" as const, url: "/api/agencies/logo" },

@@ -37,12 +37,18 @@ describe("Gestión de pasajeros de una reserva: endpoints en uso", () => {
       method: "PATCH",
       url: `/api/bookingPassengers/${BOOKING_ID}/passengers/${TRAVELER_ID}/cancel`,
       cookies: sessionCookie(app, AGENCY_A, USER_A),
-      payload: { penaltyAmount: 200 },
+      payload: { resolutionType: "RETAIN_PENALTY", retentionAmount: 200 },
     });
 
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().data.freedSeats, 1);
-    assert.deepEqual(cancel.mock.calls[0]?.arguments, [BOOKING_ID, TRAVELER_ID, 200, AGENCY_A]);
+    assert.deepEqual(cancel.mock.calls[0]?.arguments, [
+      BOOKING_ID,
+      TRAVELER_ID,
+      { resolutionType: "RETAIN_PENALTY", retentionAmount: 200 },
+      AGENCY_A,
+      USER_A,
+    ]);
   });
 
   it("PATCH /api/bookings/:id/cancel-full → BookingService.cancelFullBooking (implementación vigente)", async () => {
@@ -55,11 +61,16 @@ describe("Gestión de pasajeros de una reserva: endpoints en uso", () => {
       method: "PATCH",
       url: `/api/bookings/${BOOKING_ID}/cancel-full`,
       cookies: sessionCookie(app, AGENCY_A, USER_A),
-      payload: { penaltyAmount: 500 },
+      payload: { resolutionType: "RETAIN_PENALTY", retentionAmount: 500 },
     });
 
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(cancelFull.mock.calls[0]?.arguments, [BOOKING_ID, 500, AGENCY_A]);
+    assert.deepEqual(cancelFull.mock.calls[0]?.arguments, [
+      BOOKING_ID,
+      { resolutionType: "RETAIN_PENALTY", retentionAmount: 500 },
+      AGENCY_A,
+      USER_A,
+    ]);
   });
 
   it("BookingPassengerService solo conserva la lógica con consumidores (cancelPassenger)", () => {

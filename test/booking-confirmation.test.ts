@@ -1,14 +1,22 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/db/index.js";
-import { AGENCY_A, USER_A, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
+import {
+  AGENCY_A,
+  USER_A,
+  createTestApp,
+  rowMatches,
+  sessionCookie,
+  type TestApp,
+} from "./helpers.js";
 
 const BOOKING_ID = "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f0f0";
 
 type FakePayment = {
   id: string;
   amount: number;
-  type: "PAYMENT" | "REFUND";
+  type: "PAYMENT" | "REFUND" | "VOID";
+  voidedPaymentId?: string;
   method: string;
   referenceInfo?: string | null;
 };
@@ -25,6 +33,7 @@ function mockBookingLedger(initialStatus: string, existingPayments: FakePayment[
     status: initialStatus,
     paymentStatus: "PENDING",
     totalPrice: 6000,
+    unitPrice: 1500,
     amountPaid: existingPayments.reduce((sum, p) => sum + p.amount, 0),
   };
   const payments: FakePayment[] = [...existingPayments];
@@ -40,16 +49,26 @@ function mockBookingLedger(initialStatus: string, existingPayments: FakePayment[
       bookings: {
         findFirst: async () => ({
           ...booking,
-          tour: { price: 1500, depositPerPerson: 500 },
+          tour: {
+            price: 1500,
+            depositPerPerson: 500,
+            currency: "MXN",
+            departureDateTime: "2099-12-20",
+            returnDate: null,
+            cancelledAt: null,
+          },
           magicToken: { numberPassengers: 4 },
         }),
       },
       payments: {
-        findFirst: async () => ({ ...payments[0], agencyId: AGENCY_A, bookingId: BOOKING_ID }),
-        // Libro de la reserva (validación de doble anulación).
-        findMany: async () =>
-          payments.map((p) => ({ type: p.type, amount: p.amount, referenceInfo: p.referenceInfo })),
+        // Abono a anular o su anulación previa (`voidedPaymentId`), según el WHERE.
+        findFirst: async ({ where }: { where: never }) =>
+          payments
+            .map((p) => ({ ...p, agencyId: AGENCY_A, bookingId: BOOKING_ID }))
+            .find((p) => rowMatches(where, p)),
+        findMany: async () => payments.map((p) => ({ ...p })),
       },
+      bookingCharges: { findMany: async () => [] },
     },
     insert: () => ({
       values: (row: FakePayment) => ({

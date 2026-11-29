@@ -7,8 +7,11 @@ import {
   cancelFullBookingBodySchema,
   publicRegisterBodySchema,
   newReservationBookingSchema,
+  promoteTitularBodySchema,
   tourByIdParamsSchema,
   transferPassengerBodySchema,
+  voidChargeBodySchema,
+  voidChargeParamsSchema,
 } from "./booking.schema.js";
 import { BookingService } from "./booking.service.js";
 import { RATE_LIMITS } from "../../shared/security/rate-limits.js";
@@ -92,8 +95,45 @@ export async function bookingRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const result = await BookingService.cancelFullBooking(
         request.params.id,
-        request.body.penaltyAmount,
+        request.body,
         request.user.agencyId,
+        request.user.id,
+      );
+      return reply.status(200).send({ success: true, data: result });
+    },
+  );
+
+  // Promoción de un acompañante adulto a titular (antes de dar de baja al titular anterior).
+  server.patch(
+    "/:id/titular",
+    {
+      onRequest: [app.authenticate],
+      schema: { params: cancelBookingParamsSchema, body: promoteTitularBodySchema },
+    },
+    async (request, reply) => {
+      const result = await BookingService.promoteTitular(
+        request.params.id,
+        request.body.travelerId,
+        request.user.agencyId,
+      );
+      return reply.status(200).send({ success: true, data: result });
+    },
+  );
+
+  // Anulación de un cargo de la reserva (retención); la obligación se recalcula.
+  server.post(
+    "/:id/charges/:chargeId/void",
+    {
+      onRequest: [app.authenticate],
+      schema: { params: voidChargeParamsSchema, body: voidChargeBodySchema },
+    },
+    async (request, reply) => {
+      const result = await BookingService.voidCharge(
+        request.params.id,
+        request.params.chargeId,
+        request.body.reason,
+        request.user.agencyId,
+        request.user.id,
       );
       return reply.status(200).send({ success: true, data: result });
     },

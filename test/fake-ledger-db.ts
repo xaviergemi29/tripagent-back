@@ -7,7 +7,7 @@ import { rowMatches } from "./helpers.js";
 
 /**
  * Base de datos EN MEMORIA para los flujos de dinero y de grupo (abonos, anulaciones, cancelación de
- * la reserva y baja de acompañantes). A diferencia de los dobles que devuelven valores fijos, aquí
+ * la reserva, baja de acompañantes, cargos y promoción de titular; libro contable). A diferencia de los dobles que devuelven valores fijos, aquí
  * cada consulta se evalúa contra las filas:
  * - `where` se evalúa con `rowMatches` (eq / isNull / and, como Postgres); otro operador falla.
  * - `update(...).set(...).where(...)` modifica solo las filas que cumplen el WHERE.
@@ -25,6 +25,7 @@ export interface FakeStore {
   bookingPassengers: Row[];
   magicTokens: Row[];
   payments: Row[];
+  bookingCharges: Row[];
 }
 
 /** Escrituras intentadas (también las de transacciones revertidas). */
@@ -40,6 +41,7 @@ const TABLES: Record<string, keyof FakeStore> = {
   booking_passengers: "bookingPassengers",
   magic_tokens: "magicTokens",
   payments: "payments",
+  booking_charges: "bookingCharges",
 };
 
 const dialect = new PgDialect();
@@ -73,8 +75,10 @@ function thenable<T>(value: T): PromiseLike<T> & { for: () => PromiseLike<T> } {
 
 const clone = <T>(value: T): T => structuredClone(value);
 
-export function createFakeLedgerDb(initial: FakeStore) {
-  let store: FakeStore = clone(initial);
+export function createFakeLedgerDb(
+  initial: Omit<FakeStore, "bookingCharges"> & Partial<FakeStore>,
+) {
+  let store: FakeStore = clone({ bookingCharges: [], ...initial });
   const writes: WriteLog[] = [];
 
   /** Relaciones `with` que leen estos flujos (reserva → tour y token; tour → vehículo). */
@@ -88,6 +92,12 @@ export function createFakeLedgerDb(initial: FakeStore) {
         result.magicToken = clone(
           store.magicTokens.find((token) => token.bookingId === row.id) ?? null,
         );
+      } else if (key === "bookingPassengers" && relation === "traveler") {
+        // Datos del viajero que leen la promoción de titular (sin tabla de viajeros simulada).
+        result.traveler = {
+          whatsappPhone: row.whatsappPhone ?? null,
+          birthDate: row.birthDate ?? null,
+        };
       } else if (key === "tours" && relation === "vehicle") {
         result.vehicle = null; // Sin vehículos en la base simulada.
       } else {
@@ -115,6 +125,7 @@ export function createFakeLedgerDb(initial: FakeStore) {
       bookingPassengers: queryApi("bookingPassengers"),
       magicTokens: queryApi("magicTokens"),
       payments: queryApi("payments"),
+      bookingCharges: queryApi("bookingCharges"),
     },
     select: (fields: Record<string, unknown> = {}) => ({
       from: (table: unknown) => ({
@@ -183,5 +194,7 @@ export function createFakeLedgerDb(initial: FakeStore) {
       )!,
     token: (bookingId: string) => store.magicTokens.find((row) => row.bookingId === bookingId)!,
     paymentsOf: (bookingId: string) => store.payments.filter((row) => row.bookingId === bookingId),
+    chargesOf: (bookingId: string) =>
+      store.bookingCharges.filter((row) => row.bookingId === bookingId),
   };
 }

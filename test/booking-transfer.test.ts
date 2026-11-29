@@ -68,7 +68,9 @@ function fakeTransaction(opts: FakeOptions) {
   const inserts: { table: string; values: Record<string, unknown> }[] = [];
 
   const tx = {
-    select: () => chain(undefined),
+    // Candado de la reserva (`lockBookingForUpdate`): la reserva existe; la pertenencia la confirma
+    // después la lectura filtrada por agencia.
+    select: () => chain([{ id: BOOKING_ID }]),
     insert: (table: Table) => ({
       values: (values: Record<string, unknown>) => {
         inserts.push({ table: getTableName(table), values });
@@ -163,6 +165,10 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     const token = updates.find((u) => u.table === "magic_tokens")!.set.token as string;
     assert.match(token, /^[0-9a-f]{32}$/);
     assert.ok(!updates.some((u) => u.table === "payments"));
+    // Libro contable, caso 7: la transferencia no crea cargos ni movimientos ni toca el total.
+    assert.ok(!inserts.some((i) => i.table === "booking_charges" || i.table === "payments"));
+    assert.ok(!updates.some((u) => "totalPrice" in u.set || "amountPaid" in u.set));
+    assert.equal(data.totalPrice, 4000);
   });
 
   it("titular con el mismo WhatsApp: corrige datos sin regenerar el token", async () => {

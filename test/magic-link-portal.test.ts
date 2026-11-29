@@ -38,6 +38,7 @@ function magicTokenWith(status: string, paymentStatus: string, amountPaid: numbe
       status,
       paymentStatus,
       totalPrice: 6000,
+      unitPrice: 1500,
       amountPaid,
       passengers: [
         {
@@ -73,12 +74,13 @@ function magicTokenWith(status: string, paymentStatus: string, amountPaid: numbe
           referenceInfo: null,
         },
         {
-          id: "refund-1",
-          type: "REFUND",
+          id: "void-1",
+          type: "VOID",
+          voidedPaymentId: P2,
           amount: -1500,
           method: "CASH",
           createdAt: "2026-11-04",
-          referenceInfo: `Anulación: Error de captura (Ref: ${P2})`,
+          referenceInfo: "Anulación: Error de captura",
         },
       ],
     },
@@ -461,15 +463,6 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
     assert.equal(tourInfo.priceTotalPerPassenger, 1500); // antes: 1800
     // El formulario calcula lugares × precio: cuadra con el total de la reserva.
     assert.equal(tourInfo.priceTotalPerPassenger * tourInfo.reservedSeats, 6000);
-
-    // Reserva anterior sin precio guardado: respaldo total ÷ lugares apartados.
-    mock.restoreAll();
-    const legacy = magicTokenWith("AWAITING_REGISTRATION", "PENDING", 0);
-    Object.assign(legacy.booking, { unitPrice: null });
-    Object.assign(legacy.tour, { price: 1800 });
-    mock.method(db.query.magicTokens, "findFirst", (async () => legacy) as never);
-    const legacyRes = await app.inject({ method: "GET", url: "/api/magic-tokens/tok/validate" });
-    assert.equal(legacyRes.json().data.tourInfo.priceTotalPerPassenger, 1500);
   });
 
   it("todas las vistas reciben la marca de la agencia en meta (incluida una reserva cancelada)", async () => {
@@ -677,5 +670,187 @@ describe("Magic Link: solo muestra a los pasajeros vigentes (ACTIVE)", () => {
     assert.equal(data.prefillData.email, "carlos@correo.mx");
     assert.equal(data.prefillData.whatsappPhone, "+522281112233");
     assert.equal(data.prefillData.boardingPoint, "Plaza (06:00)");
+  });
+});
+
+describe("Magic Link: referencia de los abonos", () => {
+  let app: TestApp;
+  before(async () => {
+    app = await createTestApp();
+  });
+  after(async () => {
+    await app.close();
+  });
+  afterEach(() => mock.restoreAll());
+
+  const validate = async () =>
+    (await app.inject({ method: "GET", url: "/api/magic-tokens/tok/validate" })).json();
+
+  for (const currency of ["MXN", "USD"] as const) {
+    it(`${currency}: \`paymentHistory[].reference\` trae la referencia de cada abono (cualquier método)`, async () => {
+      const token = magicTokenWith("CONFIRMED", "PARTIAL", 4500);
+      Object.assign(token.tour, { currency });
+      token.booking.payments[0]!.referenceInfo = "SPEI 123456" as never;
+      token.booking.payments[2]!.referenceInfo = "Recibo 42" as never;
+      mock.method(db.query.magicTokens, "findFirst", (async () => token) as never);
+
+      const { data } = await validate();
+      assert.equal(data.tourInfo.currency, currency);
+      assert.deepEqual(
+        data.paymentHistory.map((p: { id: string; method: string; reference: string | null }) => [
+          p.id,
+          p.method,
+          p.reference,
+        ]),
+        [
+          [P1, "TRANSFER", "SPEI 123456"],
+          [P3, "CARD", "Recibo 42"],
+        ],
+      );
+      // El texto interno de la anulación nunca llega como referencia.
+      assert.ok(!JSON.stringify(data.paymentHistory).includes("Anulación"));
+    });
+  }
+});
+
+describe("Magic Link: estado de cuenta del libro contable (`statement`)", () => {
+  let app: TestApp;
+  before(async () => {
+    app = await createTestApp();
+  });
+  after(async () => {
+    await app.close();
+  });
+  afterEach(() => mock.restoreAll());
+
+  const validate = async () =>
+    (await app.inject({ method: "GET", url: "/api/magic-tokens/tok/validate" })).json();
+
+  /** Ana: 4 lugares a $1,500, baja de un acompañante con $300 retenidos (3 lugares + cargo). */
+  const withRetention = (status: string, paymentStatus: string) => {
+    const token = magicTokenWith(status, paymentStatus, 4500);
+    token.numberPassengers = 3;
+    Object.assign(token.booking, {
+      totalPrice: 4800,
+      charges: [
+        {
+          id: "ch-1",
+          type: "CANCELLATION_RETENTION",
+          amount: 300,
+          createdAt: "2026-11-05",
+          voidedAt: null,
+          reason: "Nota interna",
+        },
+        {
+          id: "ch-2",
+          type: "CANCELLATION_RETENTION",
+          amount: 99,
+          createdAt: "2026-11-05",
+          voidedAt: "2026-11-06",
+        },
+      ],
+    });
+    return token;
+  };
+
+  it("PARTIAL: conceptos (lugares × precio + cargos) y caja (abonos − devoluciones), sin ids", async () => {
+    mock.method(db.query.magicTokens, "findFirst", (async () =>
+      withRetention("CONFIRMED", "PARTIAL")) as never);
+    const { data } = await validate();
+    assert.deepEqual(data.statement, {
+      concepts: {
+        seats: 3,
+        unitPrice: 1500,
+        baseActive: 4500,
+        charges: [{ type: "CANCELLATION_RETENTION", amount: 300, createdAt: "2026-11-05" }],
+        totalObligation: 4800,
+      },
+      cash: { paymentsTotal: 4500, refundsTotal: 0, netPaid: 4500 },
+      balance: 300,
+    });
+    assert.ok(!JSON.stringify(data.statement).includes("ch-1"));
+    assert.ok(!JSON.stringify(data).includes("Nota interna"));
+  });
+
+  it("PENDING_PAYMENT también trae `statement`", async () => {
+    mock.method(db.query.magicTokens, "findFirst", (async () =>
+      withRetention("PENDING", "PENDING")) as never);
+    const { flowState, data } = await validate();
+    assert.equal(flowState, "PENDING_PAYMENT");
+    assert.equal(data.statement.concepts.totalObligation, 4800);
+  });
+
+  it("reserva activa con todo devuelto (REFUNDED) → PENDING_PAYMENT, no INVALID_STATE", async () => {
+    const token = magicTokenWith("PENDING", "REFUNDED", 0);
+    token.booking.payments = [
+      {
+        id: P1,
+        type: "PAYMENT",
+        amount: 1000,
+        method: "TRANSFER",
+        createdAt: "2026-11-01",
+        referenceInfo: null,
+      },
+      {
+        id: "r1",
+        type: "REFUND",
+        amount: -1000,
+        method: "TRANSFER",
+        createdAt: "2026-11-02",
+        referenceInfo: "SPEI",
+      },
+    ] as never;
+    mock.method(db.query.magicTokens, "findFirst", (async () => token) as never);
+    const body = await validate();
+    assert.equal(body.isValid, true);
+    assert.equal(body.flowState, "PENDING_PAYMENT");
+    assert.deepEqual(body.data.statement.cash, {
+      paymentsTotal: 1000,
+      refundsTotal: 1000,
+      netPaid: 0,
+    });
+  });
+
+  it("CANCELLED por el cliente: montos agregados de retención y devolución, sin nombres", async () => {
+    const token = magicTokenWith("CANCELLED", "PAID", 300);
+    Object.assign(token.tour, { cancelledAt: null });
+    Object.assign(token.booking, {
+      totalPrice: 300,
+      payments: [
+        {
+          id: P1,
+          type: "PAYMENT",
+          amount: 1000,
+          method: "TRANSFER",
+          createdAt: "2026-11-01",
+          referenceInfo: null,
+        },
+        {
+          id: "r1",
+          type: "REFUND",
+          amount: -700,
+          method: "TRANSFER",
+          createdAt: "2026-11-02",
+          referenceInfo: null,
+        },
+      ],
+      charges: [
+        { type: "CANCELLATION_RETENTION", amount: 300, createdAt: "2026-11-02", voidedAt: null },
+      ],
+    });
+    mock.method(db.query.magicTokens, "findFirst", (async () => token) as never);
+    const { flowState, data } = await validate();
+    assert.equal(flowState, "CANCELLED");
+    assert.deepEqual(data.refund, {
+      paidAmount: 1000,
+      retainedAmount: 300,
+      refundedAmount: 700,
+      refundableAmount: 0,
+      refundStatus: "COMPLETED",
+    });
+    assert.equal(data.statement.concepts.seats, 0);
+    assert.equal(data.statement.concepts.totalObligation, 300);
+    assert.equal(data.statement.balance, 0);
+    assert.ok(!JSON.stringify(data).includes("Ana Torres"));
   });
 });

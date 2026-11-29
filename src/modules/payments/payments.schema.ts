@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PAYMENT_METHOD, PAYMENT_TYPE, CURRENCIES } from "../../db/schema.js";
+import { PAYMENT_METHOD, CURRENCIES } from "../../db/schema.js";
 import { hasAtMostDecimals } from "../../shared/utils/money.util.js";
 
 export const createPaymentParamsSchema = z.object({
@@ -23,7 +23,8 @@ export const createPaymentBodySchema = z.object({
     .refine((value) => hasAtMostDecimals(value, 4), "El tipo de cambio admite máximo 4 decimales")
     .optional(),
   method: z.enum(PAYMENT_METHOD.enumValues, "Método de pago requerido"),
-  type: z.enum(PAYMENT_TYPE.enumValues).default("PAYMENT"),
+  // VOID no se captura: lo genera la anulación de un abono.
+  type: z.enum(["PAYMENT", "REFUND"]).default("PAYMENT"),
   referenceInfo: z
     .string()
     .trim()

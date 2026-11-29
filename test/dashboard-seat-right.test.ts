@@ -26,6 +26,7 @@ const bookingPaid = (id: string, amountPaid: number) => ({
   status: "PENDING",
   paymentStatus: amountPaid > 0 ? "PARTIAL" : "PENDING",
   totalPrice: 2000,
+  unitPrice: 1000,
   amountPaid,
   createdAt: "2026-11-10T15:00:00.000Z",
   magicToken: { numberPassengers: 2, token: `tok-${id}` },
@@ -138,6 +139,39 @@ describe("Centro de Control: derecho a asiento por anticipo cubierto", () => {
     assert.deepEqual(titular.boardingPointDetails, { location: "Plaza", time: "06:00" });
     assert.equal(titular.companions[0].boardingPointDetails, null);
   });
+
+  it("isMinor por acompañante: CHILD o < 18 por fecha; sin fecha cuenta como adulto (sin enviar la fecha)", async () => {
+    const booking = bookingPaid("b1", 0);
+    const companion = (id: string, passengerType: string, birthDate: string | null) => ({
+      isTitular: false,
+      status: "ACTIVE",
+      seatLabel: null,
+      boardingPoint: null,
+      passengerType,
+      traveler: { id, fullName: id, whatsappPhone: null, birthDate },
+    });
+    booking.passengers.push(
+      companion("adulto-sin-fecha", "ADULT", null) as never,
+      companion("adulto-mayor", "ADULT", "1990-01-01") as never,
+      companion("adulto-marcado-menor", "ADULT", "2015-01-01") as never,
+      companion("nino", "CHILD", null) as never,
+    );
+    mock.method(db.query.tours, "findFirst", (async () => tourWithDeposit(0)) as never);
+    mockBookings([booking]);
+
+    const [titular] = (await getDashboard()).json().travelers;
+
+    assert.deepEqual(
+      titular.companions.map((c: { id: string; isMinor: boolean }) => [c.id, c.isMinor]),
+      [
+        ["adulto-sin-fecha", false],
+        ["adulto-mayor", false],
+        ["adulto-marcado-menor", true],
+        ["nino", true],
+      ],
+    );
+    assert.ok(!JSON.stringify(titular.companions).includes("birthDate"));
+  });
 });
 
 describe("Centro de Control: retenciones por bajas y saldo a devolver (FLUJO-RES-004)", () => {
@@ -157,21 +191,167 @@ describe("Centro de Control: retenciones por bajas y saldo a devolver (FLUJO-RES
       cookies: sessionCookie(app, AGENCY_A, USER_A),
     });
 
-  it("cada titular trae `retainedPenaltyTotal` y `refundableSurplus`", async () => {
+  const ledgerPayment = (id: string, type: string, amount: number, extra = {}) => ({
+    id,
+    type,
+    amount,
+    voidedPaymentId: null,
+    method: "TRANSFER",
+    createdAt: "2026-11-20T10:00:00.000Z",
+    referenceInfo: null,
+    createdByUser: { fullName: "Operador" },
+    collectedCurrency: null,
+    collectedAmount: null,
+    exchangeRate: null,
+    ...extra,
+  });
+
+  it("cada titular trae el libro (`ledger`), `retainedPenaltyTotal` y `refundableSurplus`", async () => {
     mock.method(db.query.tours, "findFirst", (async () => tourWithDeposit(500)) as never);
-    // A: 2 lugares a $1,000 tras una baja con $250 retenidos (total $2,250) y $3,000 abonados.
+    // A: 2 lugares a $1,000, una baja con $250 retenidos (cargo) y $3,000 abonados.
     // B: 2 lugares sin bajas, $500 abonados.
     mockBookings([
-      { ...bookingPaid("a", 3000), totalPrice: 2250, unitPrice: 1000, paymentStatus: "PAID" },
-      { ...bookingPaid("b", 500), unitPrice: 1000 },
+      {
+        ...bookingPaid("a", 3000),
+        totalPrice: 2250,
+        paymentStatus: "PAID",
+        payments: [ledgerPayment("pa", "PAYMENT", 3000)],
+        charges: [
+          {
+            id: "ch-1",
+            type: "CANCELLATION_RETENTION",
+            amount: 250,
+            collectedMxnEquivalent: null,
+            reason: "Baja tardía",
+            createdAt: "2026-11-21T10:00:00.000Z",
+            voidedAt: null,
+            createdByUser: { fullName: "Operador" },
+            bookingPassenger: { id: "bp-x", traveler: { fullName: "Pedro" } },
+          },
+        ],
+      },
+      { ...bookingPaid("b", 500), payments: [ledgerPayment("pb", "PAYMENT", 500)] },
     ]);
 
-    const [a, b] = (await getDashboard()).json().travelers;
+    const body = (await getDashboard()).json();
+    const [a, b] = body.travelers;
     assert.equal(a.retainedPenaltyTotal, 250);
     assert.equal(a.refundableSurplus, 750);
     assert.equal(a.balance, 0);
+    assert.deepEqual(a.ledger, {
+      seats: 2,
+      unitPrice: 1000,
+      baseActive: 2000,
+      charges: [
+        {
+          id: "ch-1",
+          type: "CANCELLATION_RETENTION",
+          amount: 250,
+          mxnEquivalent: null,
+          reason: "Baja tardía",
+          passengerName: "Pedro",
+          createdAt: "2026-11-21T10:00:00.000Z",
+          createdBy: "Operador",
+          voidedAt: null,
+        },
+      ],
+      chargesTotal: 250,
+      totalObligation: 2250,
+      netPaid: 3000,
+      balance: -750,
+      refundableSurplus: 750,
+    });
     assert.equal(b.retainedPenaltyTotal, 0);
     assert.equal(b.refundableSurplus, 0);
+    assert.equal(b.ledger.balance, 1500);
+    // Corte de caja del tour: obligaciones separadas de la caja.
+    assert.deepEqual(body.metrics.cashSummary, {
+      seatObligations: 4000,
+      retentionCharges: 250,
+      paymentsIn: 3500,
+      refundsOut: 0,
+      netCollected: 3500,
+      mxn: null,
+    });
+  });
+
+  it("anulaciones: `type: VOID` + `voidedPaymentId`; el abono anulado no cuenta en caja", async () => {
+    mock.method(db.query.tours, "findFirst", (async () => ({
+      ...tourWithDeposit(500),
+      currency: "USD",
+    })) as never);
+    const mxn = (collectedAmount: number) => ({
+      collectedCurrency: "MXN",
+      collectedAmount,
+      exchangeRate: 19.3,
+    });
+    mockBookings([
+      {
+        ...bookingPaid("a", 500),
+        payments: [
+          ledgerPayment("v1", "VOID", -200, { voidedPaymentId: "p2", ...mxn(-3860) }),
+          ledgerPayment("p2", "PAYMENT", 200, mxn(3860)),
+          ledgerPayment("p1", "PAYMENT", 500, mxn(9650)),
+        ],
+        charges: [],
+      },
+    ]);
+
+    const body = (await getDashboard()).json();
+    const [a] = body.travelers;
+    const voidRow = a.payments.find((p: { id: string }) => p.id === "v1");
+    assert.equal(voidRow.type, "VOID");
+    assert.equal(voidRow.voidedPaymentId, "p2");
+    assert.equal(a.ledger.netPaid, 500);
+    assert.equal(body.metrics.cashSummary.paymentsIn, 500);
+    assert.deepEqual(body.metrics.cashSummary.mxn, {
+      retentionCharges: 0,
+      paymentsIn: 9650,
+      refundsOut: 0,
+      netCollected: 9650,
+    });
+  });
+
+  it("la referencia capturada llega en el abono correcto (MXN y USD)", async () => {
+    const payment = (id: string, referenceInfo: string | null, extra = {}) => ({
+      id,
+      amount: 100,
+      method: "CASH",
+      type: "PAYMENT",
+      createdAt: `2026-11-2${id.length}T10:00:00.000Z`,
+      referenceInfo,
+      createdByUser: { fullName: "Operador" },
+      collectedCurrency: null,
+      collectedAmount: null,
+      exchangeRate: null,
+      ...extra,
+    });
+    for (const currency of ["MXN", "USD"] as const) {
+      const usdExtra =
+        currency === "USD"
+          ? { collectedCurrency: "MXN", collectedAmount: 1930, exchangeRate: 19.3 }
+          : {};
+      mock.method(db.query.tours, "findFirst", (async () => ({
+        ...tourWithDeposit(0),
+        currency,
+      })) as never);
+      mockBookings([
+        {
+          ...bookingPaid("r", 200),
+          payments: [payment("p1", "Recibo 42", usdExtra), payment("p22", null, usdExtra)],
+        },
+      ]);
+      const [row] = (await getDashboard()).json().travelers;
+      const byId = new Map(
+        row.payments.map((p: { id: string; referenceInfo: string | null }) => [
+          p.id,
+          p.referenceInfo,
+        ]),
+      );
+      assert.equal(byId.get("p1"), "Recibo 42", currency);
+      assert.equal(byId.get("p22"), null, currency);
+      mock.restoreAll();
+    }
   });
 });
 
@@ -271,24 +451,20 @@ describe("Centro de Control: tour cancelado y reembolsos (decisión del PM, 2026
     assert.equal(findMany.mock.callCount(), 1); // ni siquiera consulta las canceladas
   });
 
-  it("una anulación (contra-asiento) no cuenta como devolución al cliente", async () => {
+  it("una anulación (VOID) no cuenta como devolución al cliente", async () => {
     mock.method(db.query.tours, "findFirst", (async () => ({
       ...tourWithDeposit(500),
       cancelledAt: "2026-11-14T10:00:00.000Z",
       cancellationReason: "WEATHER",
       cancellationNote: null,
     })) as never);
-    const voidRef = "Anulación: Error de captura (Ref: 0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f)";
-    mockBookings(
-      [],
-      [
-        cancelledBooking("b1", 1000, [
-          { type: "PAYMENT", amount: 1000 },
-          { type: "PAYMENT", amount: 300 },
-          { type: "REFUND", amount: -300, referenceInfo: voidRef },
-        ]),
-      ],
-    );
+    const booking = cancelledBooking("b1", 1000, [
+      { type: "PAYMENT", amount: 1000 },
+      { type: "PAYMENT", amount: 300 },
+      { type: "VOID", amount: -300, referenceInfo: "Anulación: Error de captura" },
+    ]);
+    Object.assign(booking.payments[2]!, { voidedPaymentId: booking.payments[1]!.id });
+    mockBookings([], [booking]);
 
     const [refund] = (await getDashboard()).json().refunds;
 

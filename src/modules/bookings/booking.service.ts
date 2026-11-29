@@ -6,16 +6,17 @@ import {
 import { and, count, eq, inArray, isNull, ne } from "drizzle-orm";
 import { db, type DbTransaction } from "../../db/index.js";
 import type {
+  CancellationResolutionBody,
   PublicRegisterBody,
   CreatePublicPreBookingBody,
   CreateReservationBookingBody,
   TransferPassengerBody,
 } from "./booking.schema.js";
 import {
+  bookingCharges,
   bookingPassengers,
   bookings,
   magicTokens,
-  PAYMENT_STATUS,
   tours,
   travelers,
 } from "../../db/schema.js";
@@ -35,9 +36,7 @@ import {
 } from "../../shared/errors/domain-errors.js";
 import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
-import { derivePaymentStatus } from "../../shared/utils/payment-status.util.js";
-import { resolveAgreedUnitPrice } from "../../shared/utils/booking-rules.util.js";
-import { formatMoney } from "../../shared/utils/money.util.js";
+import { BookingLedgerService } from "./booking-ledger.service.js";
 import {
   confirmLegacyPhone,
   fillEmptyTravelerFields,
@@ -599,8 +598,8 @@ export class BookingService {
       // 1. Validar la reserva maestra y su pertenencia a la agencia
       const booking = await tx.query.bookings.findFirst({
         where: and(eq(bookings.id, bookingId), eq(bookings.agencyId, agencyId)),
+        columns: { id: true, tourId: true, status: true },
       });
-
       if (!booking || booking.status === "CANCELLED") {
         throw new NotFoundError("Reserva no encontrada o cancelada.");
       }
@@ -611,7 +610,7 @@ export class BookingService {
       }
       const tour = await tx.query.tours.findFirst({
         where: eq(tours.id, booking.tourId),
-        columns: { price: true, departureDateTime: true, returnDate: true, cancelledAt: true },
+        columns: { departureDateTime: true, returnDate: true, cancelledAt: true },
       });
       if (!tour) throw new NotFoundError("Tour no encontrado.");
       // Modo Auditoría (OBS-004): un tour FINALIZADO o CANCELADO no admite lugares nuevos.
@@ -619,71 +618,34 @@ export class BookingService {
 
       // Cupo atómico con la misma regla que el apartado (bloquea el tour) → 409 si está lleno.
       await BookingCapacityService.assertSeatsAvailable(tx, booking.tourId, 1);
-      // Después del tour (mismo orden que cancelTour, sin interbloqueos) se bloquea la reserva y se
-      // relee su total: un abono o una baja simultáneos ya quedaron confirmados.
+      // Después del tour (orden fijo tour → reserva) se bloquea la reserva y se relee su estado.
       await lockBookingForUpdate(tx, bookingId, agencyId);
       const lockedBooking = await tx.query.bookings.findFirst({
         where: eq(bookings.id, bookingId),
-        columns: {
-          status: true,
-          totalPrice: true,
-          unitPrice: true,
-          amountPaid: true,
-          paymentStatus: true,
-        },
+        columns: { status: true },
       });
       if (!lockedBooking || lockedBooking.status === "CANCELLED") {
         throw new NotFoundError("Reserva no encontrada o cancelada.");
       }
 
-      // 3. Obtener y actualizar el Token Mágico (Garantizando integridad obligatoria)
       const magicToken = await tx.query.magicTokens.findFirst({
         where: eq(magicTokens.bookingId, bookingId),
       });
-
       if (!magicToken) {
         throw new BusinessRuleError("No se encontró el token de acceso asociado a esta reserva.");
       }
-
       const updatedGroupSize = magicToken.numberPassengers + 1;
-
       await tx
         .update(magicTokens)
         .set({ numberPassengers: updatedGroupSize })
         .where(eq(magicTokens.id, magicToken.id));
 
-      // 4. Ajuste financiero: un lugar más al precio pactado de la reserva (no al precio actual
-      // del tour, que pudo cambiar antes del primer abono).
-      const unitPrice = resolveAgreedUnitPrice({
-        unitPrice: lockedBooking.unitPrice,
-        totalPrice: lockedBooking.totalPrice,
-        numberPassengers: magicToken.numberPassengers,
-        tourPrice: tour.price,
-      });
-      const newTotalPrice = Number(lockedBooking.totalPrice) + unitPrice;
-
-      // Estado de pago con la regla única (`derivePaymentStatus`).
-      const newPaymentStatus = derivePaymentStatus({
-        amountPaid: lockedBooking.amountPaid,
-        totalPrice: newTotalPrice,
-        hasRefund: lockedBooking.paymentStatus === "REFUNDED",
-      });
-
-      await tx
-        .update(bookings)
-        .set({
-          totalPrice: newTotalPrice,
-          paymentStatus: newPaymentStatus,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(bookings.id, bookingId));
-
-      // Más lugares = mayor anticipo requerido: una reserva confirmada puede volver a PENDING.
-      await BookingStatusService.syncStatus(tx, bookingId);
+      // Un lugar más al precio pactado (libro contable). Más lugares = mayor anticipo requerido.
+      const ledger = await BookingLedgerService.recalculate(tx, bookingId);
 
       return {
         message: "Lugar agregado exitosamente al grupo.",
-        newTotalPrice,
+        newTotalPrice: ledger.totalObligation,
         newGroupSize: updatedGroupSize,
       };
     });
@@ -694,13 +656,14 @@ export class BookingService {
       await lockBookingForUpdate(tx, bookingId, agencyId);
       const booking = await tx.query.bookings.findFirst({
         where: and(eq(bookings.id, bookingId), eq(bookings.agencyId, agencyId)),
+        columns: { id: true, tourId: true, status: true },
       });
       if (!booking || booking.status === "CANCELLED")
         throw new NotFoundError("Reserva inválida o cancelada.");
 
       const tour = await tx.query.tours.findFirst({
         where: eq(tours.id, booking.tourId),
-        columns: { price: true, departureDateTime: true, returnDate: true, cancelledAt: true },
+        columns: { departureDateTime: true, returnDate: true, cancelledAt: true },
       });
       // Modo Auditoría (OBS-004): un tour FINALIZADO o CANCELADO no libera lugares.
       if (tour) assertTourNotInAuditMode(tour);
@@ -717,57 +680,42 @@ export class BookingService {
           and(eq(bookingPassengers.bookingId, bookingId), eq(bookingPassengers.status, "ACTIVE")),
         );
       const activePassengers = Number(activePassengersResult[0]?.count || 0);
-
       if (magicToken.numberPassengers <= activePassengers) {
         throw new BusinessRuleError("No hay lugares pendientes de registro para eliminar.");
       }
-
-      // Precio pactado de un lugar (no el precio actual del tour).
-      const unitPrice = resolveAgreedUnitPrice({
-        unitPrice: booking.unitPrice,
-        totalPrice: booking.totalPrice,
-        numberPassengers: magicToken.numberPassengers,
-        tourPrice: tour?.price,
-      });
-
-      // 1. Reducir la deuda y el tamaño del grupo
-      const newTotalPrice = Math.max(0, Number(booking.totalPrice) - unitPrice);
-
-      // 2. Estado de pago con la regla única (`derivePaymentStatus`).
-      const newPaymentStatus = derivePaymentStatus({
-        amountPaid: booking.amountPaid,
-        totalPrice: newTotalPrice,
-        hasRefund: booking.paymentStatus === "REFUNDED",
-      });
 
       await tx
         .update(magicTokens)
         .set({ numberPassengers: magicToken.numberPassengers - 1 })
         .where(eq(magicTokens.id, magicToken.id));
 
-      await tx
-        .update(bookings)
-        .set({
-          totalPrice: newTotalPrice,
-          paymentStatus: newPaymentStatus, // 👈 Inyectamos el nuevo estado
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(bookings.id, bookingId));
+      // Un lugar menos al precio pactado (libro contable). Menos lugares = menor anticipo requerido.
+      const ledger = await BookingLedgerService.recalculate(tx, bookingId);
 
-      // Menos lugares = menor anticipo requerido: puede pasar a CONFIRMED.
-      await BookingStatusService.syncStatus(tx, bookingId);
-
-      return { message: "Cupo pendiente liberado exitosamente", newTotalPrice, newPaymentStatus };
+      return {
+        message: "Cupo pendiente liberado exitosamente",
+        newTotalPrice: ledger.totalObligation,
+        newPaymentStatus: ledger.paymentStatus,
+      };
     });
   }
 
-  static async cancelFullBooking(bookingId: string, penaltyAmount: number, agencyId: string) {
+  /**
+   * Cancelación total por el operador con resolución del dinero (libro contable): los lugares salen
+   * de la ecuación y lo abonado disponible se reparte entre retención (cargo) y devolución (REFUND en
+   * el momento), que deben sumar exactamente ese disponible: la reserva cierra en $0.
+   */
+  static async cancelFullBooking(
+    bookingId: string,
+    resolution: CancellationResolutionBody,
+    agencyId: string,
+    userId: string,
+  ) {
     return db.transaction(async (tx) => {
-      // Candado: una cancelación simultánea a un abono no deja el total desfasado.
       await lockBookingForUpdate(tx, bookingId, agencyId);
-      // 1. Fail-Fast: Buscar reserva
       const booking = await tx.query.bookings.findFirst({
         where: and(eq(bookings.id, bookingId), eq(bookings.agencyId, agencyId)),
+        columns: { id: true, status: true },
         with: {
           tour: {
             columns: {
@@ -779,117 +727,229 @@ export class BookingService {
           },
         },
       });
-
       if (!booking) throw new NotFoundError("Reserva no encontrada");
       // Modo Auditoría (OBS-004): un tour FINALIZADO o CANCELADO no admite cancelaciones.
-      if (booking.tour) assertTourNotInAuditMode(booking.tour);
+      assertTourNotInAuditMode(booking.tour);
       if (booking.status === "CANCELLED") {
         throw new ConflictError("La reserva ya se encuentra cancelada");
       }
 
-      BookingService.assertClientRetention(booking, penaltyAmount);
-      const financialSummary = await BookingService.applyFullCancellation(
-        tx,
-        booking,
-        penaltyAmount,
-      );
+      const ledgerBefore = await BookingLedgerService.load(tx, bookingId);
+      BookingLedgerService.assertResolution({
+        ledger: ledgerBefore,
+        resolution,
+        leavingSeats: ledgerBefore.seats,
+        mustSettleAll: true,
+        currency: booking.tour.currency,
+      });
+
+      await BookingService.markBookingCancelled(tx, bookingId);
+      const { charge, refund } = await BookingLedgerService.writeResolution(tx, {
+        agencyId,
+        bookingId,
+        bookingPassengerId: null,
+        currency: booking.tour.currency,
+        resolution,
+        userId,
+      });
+      const ledger = await BookingLedgerService.recalculate(tx, bookingId);
 
       return {
-        message: "Reserva cancelada exitosamente. Se ha aplicado la retención solicitada.",
-        financialSummary,
+        message: "Reserva cancelada exitosamente.",
+        financialSummary: {
+          baseActive: ledger.baseActive,
+          chargesTotal: ledger.chargesTotal,
+          totalObligation: ledger.totalObligation,
+          netPaid: ledger.netPaid,
+          balance: ledger.balance,
+          refundableSurplus: ledger.refundableSurplus,
+          charge,
+          refund,
+        },
+      };
+    });
+  }
+
+  /** Reserva y todos sus pasajeros a CANCELLED, sin asiento (sus lugares salen de la ecuación). */
+  private static async markBookingCancelled(tx: DbTransaction, bookingId: string): Promise<void> {
+    const now = new Date().toISOString();
+    await tx
+      .update(bookingPassengers)
+      .set({ status: "CANCELLED", seatLabel: null, updatedAt: now })
+      .where(eq(bookingPassengers.bookingId, bookingId));
+    await tx
+      .update(bookings)
+      .set({ status: "CANCELLED", updatedAt: now })
+      .where(eq(bookings.id, bookingId));
+  }
+
+  /**
+   * Cancela una reserva por cancelación del tour (la agencia cancela, regla 18): sin cargos; todo lo
+   * abonado queda como saldo a favor que se devuelve después. Devuelve el libro final.
+   */
+  static async applyFullCancellation(tx: DbTransaction, bookingId: string) {
+    await BookingService.markBookingCancelled(tx, bookingId);
+    return BookingLedgerService.recalculate(tx, bookingId);
+  }
+
+  /**
+   * Promueve a un acompañante ADULTO activo a titular (paso previo a dar de baja al titular): se
+   * intercambia `isTitular`, la reserva cambia de responsable financiero (`bookings.travelerId`) y,
+   * si el WhatsApp es distinto, se regenera el Magic Link. El dinero y los lugares no cambian.
+   */
+  static async promoteTitular(bookingId: string, travelerId: string, agencyId: string) {
+    return db.transaction(async (tx) => {
+      await lockBookingForUpdate(tx, bookingId, agencyId);
+      const booking = await tx.query.bookings.findFirst({
+        where: and(eq(bookings.id, bookingId), eq(bookings.agencyId, agencyId)),
+        columns: { id: true, status: true },
+        with: {
+          tour: { columns: { departureDateTime: true, returnDate: true, cancelledAt: true } },
+        },
+      });
+      if (!booking) throw new NotFoundError("Reserva no encontrada");
+      assertTourNotInAuditMode(booking.tour);
+      if (booking.status === "CANCELLED") {
+        throw new ConflictError("No se puede cambiar el titular de una reserva cancelada.");
+      }
+
+      const activeRows = await tx.query.bookingPassengers.findMany({
+        where: and(
+          eq(bookingPassengers.bookingId, bookingId),
+          eq(bookingPassengers.status, "ACTIVE"),
+        ),
+        columns: { id: true, travelerId: true, isTitular: true, passengerType: true },
+        with: { traveler: { columns: { whatsappPhone: true, birthDate: true } } },
+      });
+      const target = activeRows.find((row) => row.travelerId === travelerId);
+      if (!target)
+        throw new NotFoundError("El pasajero no es un acompañante activo de esta reserva.");
+      if (target.isTitular)
+        throw new ConflictError("Este pasajero ya es el titular de la reserva.");
+      const isAdult =
+        target.passengerType === "ADULT" &&
+        (!target.traveler.birthDate || hasReachedAge(target.traveler.birthDate, ADULT_AGE));
+      if (!isAdult) throw new BusinessRuleError(MINOR_HOLDER_ERROR);
+      const currentTitular = activeRows.find((row) => row.isTitular);
+
+      const now = new Date().toISOString();
+      if (currentTitular) {
+        await tx
+          .update(bookingPassengers)
+          .set({ isTitular: false, updatedAt: now })
+          .where(eq(bookingPassengers.id, currentTitular.id));
+      }
+      await tx
+        .update(bookingPassengers)
+        .set({ isTitular: true, updatedAt: now })
+        .where(eq(bookingPassengers.id, target.id));
+      await tx
+        .update(bookings)
+        .set({ travelerId: target.travelerId, updatedAt: now })
+        .where(eq(bookings.id, bookingId));
+
+      // Mismo criterio que la transferencia: el titular anterior pierde el enlace si cambia el número.
+      const tokenRegenerated = !isSamePhone(
+        target.traveler.whatsappPhone,
+        currentTitular?.traveler.whatsappPhone ?? null,
+      );
+      if (tokenRegenerated) {
+        await tx
+          .update(magicTokens)
+          .set({ token: generateMagicToken() })
+          .where(eq(magicTokens.bookingId, bookingId));
+      }
+
+      const updated = await tx.query.bookings.findFirst({
+        where: eq(bookings.id, bookingId),
+        columns: {
+          id: true,
+          tourId: true,
+          travelerId: true,
+          status: true,
+          paymentStatus: true,
+          totalPrice: true,
+          amountPaid: true,
+          updatedAt: true,
+        },
+        with: { magicToken: { columns: { token: true } } },
+      });
+      if (!updated) throw new NotFoundError("Reserva no encontrada");
+
+      return {
+        id: updated.id,
+        tourId: updated.tourId,
+        travelerId: updated.travelerId,
+        status: updated.status,
+        paymentStatus: updated.paymentStatus,
+        totalPrice: Number(updated.totalPrice),
+        amountPaid: Number(updated.amountPaid),
+        updatedAt: updated.updatedAt,
+        magicToken: updated.magicToken?.token ?? null,
+        tokenRegenerated,
+        transferredPassenger: {
+          previousTravelerId: currentTitular?.travelerId ?? null,
+          newTravelerId: target.travelerId,
+          role: PASSENGER_ROLE.TITULAR,
+        },
       };
     });
   }
 
   /**
-   * Cancelación por el CLIENTE (decisión del usuario, 2026-11-17): la agencia retiene al menos lo
-   * ya abonado, así nunca queda un saldo a favor sin salida (en el MVP solo hay reembolsos cuando la
-   * agencia cancela el tour, y la reserva cancelada desaparece del Centro de Control). Antes una
-   * retención menor dejaba `surplusAmount > 0` que nadie podía registrar ni devolver. No aplica a
-   * `cancelTour` (la agencia cancela: retención $0 y se reembolsa todo).
+   * Anula un cargo de la reserva (p. ej. una retención capturada por error). No se borra: guarda
+   * quién, cuándo y por qué, y la obligación de la reserva se recalcula.
    */
-  private static assertClientRetention(
-    booking: { amountPaid: number | string; tour?: { currency: string } | null },
-    penaltyAmount: number,
-  ): void {
-    const amountPaid = Number(booking.amountPaid) || 0;
-    if (penaltyAmount + 0.005 < amountPaid) {
-      throw new BusinessRuleError(
-        `La retención no puede ser menor a lo ya abonado (${formatMoney(
-          amountPaid,
-          booking.tour?.currency ?? "MXN",
-        )}): cuando el cliente cancela, la agencia retiene lo pagado.`,
-      );
-    }
-  }
-
-  /**
-   * Cancela una reserva completa dentro de una transacción en curso: todos los pasajeros pasan a
-   * CANCELLED sin asiento y el total queda en la penalización. Única implementación, la usan
-   * `cancelFullBooking` (operador, con penalización) y `TourService.cancelTour` (la agencia cancela
-   * el tour: penalización $0, se reembolsa todo).
-   */
-  static async applyFullCancellation(
-    tx: DbTransaction,
-    booking: {
-      id: string;
-      totalPrice: number | string;
-      amountPaid: number | string;
-      paymentStatus: (typeof PAYMENT_STATUS.enumValues)[number];
-    },
-    penaltyAmount: number,
+  static async voidCharge(
+    bookingId: string,
+    chargeId: string,
+    reason: string,
+    agencyId: string,
+    userId: string,
   ) {
-    const currentTotalPrice = Number(booking.totalPrice);
-    const amountPaid = Number(booking.amountPaid);
+    return db.transaction(async (tx) => {
+      await lockBookingForUpdate(tx, bookingId, agencyId);
+      const booking = await tx.query.bookings.findFirst({
+        where: and(eq(bookings.id, bookingId), eq(bookings.agencyId, agencyId)),
+        columns: { id: true },
+        with: {
+          tour: { columns: { departureDateTime: true, returnDate: true, cancelledAt: true } },
+        },
+      });
+      if (!booking) throw new NotFoundError("Reserva no encontrada");
+      assertTourNotInAuditMode(booking.tour);
 
-    // 🛡️ Prevenir manipulación de montos desde el cliente. Tope: el total o, en una reserva anterior
-    // pagada de más (antes se aceptaban abonos sobre el saldo), lo abonado, para poder retenerlo.
-    if (penaltyAmount > Math.max(currentTotalPrice, amountPaid) + 0.005) {
-      throw new BusinessRuleError(
-        "Violación de integridad: La penalización no puede superar el costo total original de la reserva.",
-      );
-    }
+      const charge = await tx.query.bookingCharges.findFirst({
+        where: and(
+          eq(bookingCharges.id, chargeId),
+          eq(bookingCharges.bookingId, bookingId),
+          eq(bookingCharges.agencyId, agencyId),
+        ),
+        columns: { id: true, voidedAt: true },
+      });
+      if (!charge) throw new NotFoundError("El cargo no existe o no pertenece a esta reserva");
+      if (charge.voidedAt) throw new ConflictError("Este cargo ya fue anulado.");
 
-    // Cancelar a todos los pasajeros de golpe (evita N+1) y liberar su asiento.
-    await tx
-      .update(bookingPassengers)
-      .set({
-        status: "CANCELLED",
-        seatLabel: null,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(bookingPassengers.bookingId, booking.id));
+      const voidedAt = new Date().toISOString();
+      await tx
+        .update(bookingCharges)
+        .set({ voidedAt, voidedByUserId: userId, voidedReason: reason })
+        .where(eq(bookingCharges.id, chargeId));
+      const ledger = await BookingLedgerService.recalculate(tx, bookingId);
 
-    // Si la penalización es de $500, el nuevo costo total de los "servicios consumidos" es $500.
-    const newTotalPrice = penaltyAmount;
-
-    // Estado de pago con la regla única: con lo abonado ≥ retención queda PAID (con saldo a favor
-    // si abonó de más); antes, con retención $0 y dinero abonado se quedaba el estado anterior.
-    const newPaymentStatus = derivePaymentStatus({
-      amountPaid,
-      totalPrice: newTotalPrice,
-      hasRefund: booking.paymentStatus === "REFUNDED",
+      return {
+        chargeId,
+        voidedAt,
+        financialSummary: {
+          baseActive: ledger.baseActive,
+          chargesTotal: ledger.chargesTotal,
+          totalObligation: ledger.totalObligation,
+          netPaid: ledger.netPaid,
+          balance: ledger.balance,
+          refundableSurplus: ledger.refundableSurplus,
+        },
+      };
     });
-
-    await tx
-      .update(bookings)
-      .set({
-        status: "CANCELLED", // Libera los cupos
-        totalPrice: newTotalPrice,
-        paymentStatus: newPaymentStatus,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(bookings.id, booking.id));
-
-    // Saldo a favor del cliente (lo que hay que reembolsar).
-    const isOverpaid = amountPaid > newTotalPrice;
-    return {
-      previousTotal: currentTotalPrice,
-      newTotal: newTotalPrice,
-      amountPaid,
-      hasSurplus: isOverpaid,
-      surplusAmount: isOverpaid ? amountPaid - newTotalPrice : 0,
-    };
   }
 
   /**
@@ -904,6 +964,8 @@ export class BookingService {
    */
   static async transferPassenger(bookingId: string, data: TransferPassengerBody, agencyId: string) {
     return db.transaction(async (tx) => {
+      // Candado de la reserva, como toda mutación de grupo (también valida la pertenencia → 404).
+      await lockBookingForUpdate(tx, bookingId, agencyId);
       const booking = await tx.query.bookings.findFirst({
         where: and(
           eq(bookings.id, bookingId),

@@ -247,7 +247,7 @@ describe("Auditoría 2026-11-15", () => {
 
   describe("Pagos: candado de la reserva y anulación única", () => {
     function ledgerTx(
-      entries: { id: string; type: string; amount: number; referenceInfo?: string }[],
+      entries: { id: string; type: string; amount: number; voidedPaymentId?: string }[],
     ) {
       const forUpdate = mock.fn();
       const insert = mock.fn(() => chain([{ id: "nuevo" }]));
@@ -271,7 +271,11 @@ describe("Auditoría 2026-11-15", () => {
             }),
           },
           payments: {
-            findFirst: async () => ({ ...entries[0], agencyId: AGENCY_A, bookingId: BOOKING_ID }),
+            // Abono a anular o su VOID previo (`voidedPaymentId`), según el WHERE.
+            findFirst: async ({ where }: { where: never }) =>
+              entries
+                .map((entry) => ({ ...entry, agencyId: AGENCY_A, bookingId: BOOKING_ID }))
+                .find((entry) => rowMatches(where, entry)),
             findMany: async () => entries,
           },
         },
@@ -293,12 +297,7 @@ describe("Auditoría 2026-11-15", () => {
     it("anular por segunda vez el mismo abono → 409 sin insertar otro contra-asiento", async () => {
       const { forUpdate, insert } = ledgerTx([
         { id: PAYMENT_ID, type: "PAYMENT", amount: 500 },
-        {
-          id: "void-1",
-          type: "REFUND",
-          amount: -500,
-          referenceInfo: `Anulación: Error de captura (Ref: ${PAYMENT_ID})`,
-        },
+        { id: "void-1", type: "VOID", amount: -500, voidedPaymentId: PAYMENT_ID },
       ]);
 
       const res = await voidPayment();
@@ -463,13 +462,14 @@ describe("Auditoría 2026-11-15", () => {
                   },
                   {
                     id: "p2",
-                    type: "REFUND",
+                    type: "VOID",
+                    voidedPaymentId: PAYMENT_ID,
                     method: "CASH",
                     amount: -100,
                     collectedAmount: -2000,
                     collectedCurrency: "MXN",
                     exchangeRate: 20,
-                    referenceInfo: `Anulación: x (Ref: ${PAYMENT_ID})`,
+                    referenceInfo: "Anulación: x",
                     createdAt: "2026-11-11T00:00:00.000Z",
                   },
                 ],
