@@ -2,6 +2,7 @@ import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import type { SQL } from "drizzle-orm";
 import { db } from "../src/db/index.js";
+import { bookingPassengers, bookings, tourBlockedSeats, tours } from "../src/db/schema.js";
 import {
   AGENCY_A,
   AGENCY_B,
@@ -46,8 +47,21 @@ const seatsUrl = (tourId: string, seat?: string) =>
 function mockSeatTransaction(
   assignedRows: { id: string }[],
   passenger: ReturnType<typeof groupWithPaid> | undefined = groupWithPaid(1000),
+  /** OBS-039: bloqueos de staff existentes y ocupante actual del asiento (otro pasajero). */
+  seatState: { blockedRows?: { id: string }[]; occupantName?: string } = {},
 ) {
-  const select = mock.fn(() => chain([{ id: BOOKING_A }]));
+  // El select se resuelve por tabla: tours (candado), bookings, bloqueos de staff y ocupante.
+  const select = mock.fn(() => ({
+    from: (table: unknown) => {
+      if (table === tours) return chain([{ staffCapacity: 2 }]);
+      if (table === bookings) return chain([{ id: BOOKING_A, status: "PENDING" }]);
+      if (table === tourBlockedSeats) return chain(seatState.blockedRows ?? []);
+      if (table === bookingPassengers) {
+        return chain(seatState.occupantName ? [{ fullName: seatState.occupantName }] : []);
+      }
+      return chain([]);
+    },
+  }));
   const sets: Record<string, unknown>[] = [];
   const update = mock.fn(() => ({
     set: (values: Record<string, unknown>) => {
@@ -212,6 +226,78 @@ describe("/api/seats: autenticación y aislamiento por agencia", () => {
 
     it("regla del PM: cubrir exactamente el anticipo requerido da derecho a asiento", async () => {
       const { update } = mockSeatTransaction([{ id: "row" }], groupWithPaid(1000));
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: seatsUrl(TOUR_A, "01"),
+        cookies: sessionCookie(app, AGENCY_A, USER_A),
+        payload: { status: "ASSIGNED", passengerId: PASSENGER_A },
+      });
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(update.mock.callCount(), 2);
+    });
+
+    it("OBS-039: asiento ocupado por otro pasajero sin force: 409 SEAT_ALREADY_OCCUPIED y no escribe", async () => {
+      const { update, del, insert } = mockSeatTransaction([{ id: "row" }], undefined, {
+        occupantName: "María López",
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: seatsUrl(TOUR_A, "01"),
+        cookies: sessionCookie(app, AGENCY_A, USER_A),
+        payload: { status: "ASSIGNED", passengerId: PASSENGER_A },
+      });
+
+      assert.equal(res.statusCode, 409);
+      assert.equal(res.json().code, "SEAT_ALREADY_OCCUPIED");
+      assert.equal(res.json().occupantName, "María López");
+      // El ocupante original no se toca: ni se libera su asiento ni se asigna el nuevo.
+      assert.equal(update.mock.callCount() + del.mock.callCount() + insert.mock.callCount(), 0);
+    });
+
+    it("OBS-039: asiento bloqueado para staff sin force: 409 SEAT_BLOCKED_FOR_STAFF y conserva el bloqueo", async () => {
+      const { update, del } = mockSeatTransaction([{ id: "row" }], undefined, {
+        blockedRows: [{ id: "blk-1" }],
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: seatsUrl(TOUR_A, "01"),
+        cookies: sessionCookie(app, AGENCY_A, USER_A),
+        payload: { status: "ASSIGNED", passengerId: PASSENGER_A, force: false },
+      });
+
+      assert.equal(res.statusCode, 409);
+      assert.equal(res.json().code, "SEAT_BLOCKED_FOR_STAFF");
+      assert.equal(res.json().occupantName, undefined);
+      assert.equal(update.mock.callCount() + del.mock.callCount(), 0);
+    });
+
+    it("OBS-039: con force true reemplaza al ocupante y libera el bloqueo de staff", async () => {
+      const { update, del, sets } = mockSeatTransaction([{ id: "row" }], undefined, {
+        blockedRows: [{ id: "blk-1" }],
+        occupantName: "María López",
+      });
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: seatsUrl(TOUR_A, "01"),
+        cookies: sessionCookie(app, AGENCY_A, USER_A),
+        payload: { status: "ASSIGNED", passengerId: PASSENGER_A, force: true },
+      });
+
+      assert.equal(res.statusCode, 200);
+      assert.equal(update.mock.callCount(), 2); // libera al ocupante + asigna
+      assert.equal(del.mock.callCount(), 1); // borra el bloqueo de staff
+      assert.deepEqual(sets[0], { seatLabel: null });
+      assert.deepEqual(sets[1], { seatLabel: "01", seatAssignedByUserId: USER_A });
+    });
+
+    it("OBS-039: el mismo pasajero en su propio asiento sin force es idempotente (200)", async () => {
+      // El ocupante excluye al propio pasajero (`ne travelerId`): la consulta no devuelve nada.
+      const { update } = mockSeatTransaction([{ id: "row" }]);
 
       const res = await app.inject({
         method: "PATCH",

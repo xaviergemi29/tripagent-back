@@ -50,6 +50,8 @@ export const CONFLICT_CODES = [
   "REGISTRATION_CLOSED",
   "VEHICLE_CAPACITY_INSUFFICIENT",
   "MAX_CAPACITY_EXCEEDS_VEHICLE",
+  "SEAT_ALREADY_OCCUPIED",
+  "SEAT_BLOCKED_FOR_STAFF",
 ] as const;
 export type ConflictCode = (typeof CONFLICT_CODES)[number];
 
@@ -79,6 +81,13 @@ export const CONFLICT_CODE = {
    * `passengerSeats` y `requestedMaxCapacity`.
    */
   MAX_CAPACITY_EXCEEDS_VEHICLE: "MAX_CAPACITY_EXCEEDS_VEHICLE",
+  /**
+   * El asiento ya lo tiene otro pasajero activo (`PATCH /seats/:tourId/seats/:seatLabel` sin
+   * `force`); la respuesta incluye `occupantName`.
+   */
+  SEAT_ALREADY_OCCUPIED: "SEAT_ALREADY_OCCUPIED",
+  /** El asiento está bloqueado para staff (mismo endpoint, sin `force`). */
+  SEAT_BLOCKED_FOR_STAFF: "SEAT_BLOCKED_FOR_STAFF",
 } as const satisfies Record<string, ConflictCode>;
 
 // Tipo de notificación in-app (2026-11-22). Solo las generan acciones públicas del viajero: la

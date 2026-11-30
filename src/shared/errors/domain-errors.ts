@@ -118,3 +118,17 @@ export class MaxCapacityExceedsVehicleError extends ConflictError {
     this.name = "MaxCapacityExceedsVehicleError";
   }
 }
+
+/** El asiento ya lo ocupa otro pasajero activo → 409 (OBS-039). `occupantName` viaja en la respuesta. */
+export class SeatAlreadyOccupiedError extends ConflictError {
+  constructor(
+    public readonly seatLabel: string,
+    public readonly occupantName: string,
+  ) {
+    super(
+      `El asiento ${seatLabel} ya está ocupado por ${occupantName}.`,
+      CONFLICT_CODE.SEAT_ALREADY_OCCUPIED,
+    );
+    this.name = "SeatAlreadyOccupiedError";
+  }
+}

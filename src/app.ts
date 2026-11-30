@@ -52,6 +52,7 @@ import {
   ForbiddenError,
   NotFoundError,
   MaxCapacityExceedsVehicleError,
+  SeatAlreadyOccupiedError,
   StaffSeatsExceedCapacityError,
   VehicleCapacityInsufficientError,
 } from "./shared/errors/domain-errors.js";
@@ -240,6 +241,8 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
           error instanceof VehicleCapacityInsufficientError ? error.requiredSeats : undefined,
         requestedMaxCapacity:
           error instanceof MaxCapacityExceedsVehicleError ? error.requestedMaxCapacity : undefined,
+        // Quién tiene el asiento que se intentó asignar sin `force` (OBS-039).
+        occupantName: error instanceof SeatAlreadyOccupiedError ? error.occupantName : undefined,
       });
     }
     if (error instanceof BusinessRuleError) {

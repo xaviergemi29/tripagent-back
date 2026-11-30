@@ -327,9 +327,11 @@ describe("API de plantillas y asignación desde el catálogo", () => {
         // tour lee `staffCapacity` y las reservas, `id`.
         select: (fields: Record<string, unknown>) =>
           chain(
-            "seatLabel" in fields
-              ? Array.from({ length: otherBlocks }, (_, index) => ({ seatLabel: `S${index}` }))
-              : [{ id: "b-1", staffCapacity }],
+            "fullName" in fields // ocupante actual del asiento (OBS-039): nadie
+              ? []
+              : "seatLabel" in fields
+                ? Array.from({ length: otherBlocks }, (_, index) => ({ seatLabel: `S${index}` }))
+                : [{ id: "b-1", staffCapacity }],
           ),
         update,
         delete: () => chain(undefined),

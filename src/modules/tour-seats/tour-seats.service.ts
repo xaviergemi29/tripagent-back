@@ -1,5 +1,10 @@
 import { eq, and, inArray, ne, isNotNull, isNull } from "drizzle-orm";
-import { ConflictError, NotFoundError } from "../../shared/errors/domain-errors.js";
+import {
+  ConflictError,
+  NotFoundError,
+  SeatAlreadyOccupiedError,
+} from "../../shared/errors/domain-errors.js";
+import { CONFLICT_CODE } from "../../shared/constants/domain.constants.js";
 import { getLayoutSeats } from "../../shared/utils/vehicle-layout.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
 import { db, type DbExecutor } from "../../db/index.js";
@@ -91,6 +96,7 @@ export class TourSeatsService {
     payload: {
       status: "AVAILABLE" | "ASSIGNED" | "BLOCKED";
       passengerId?: string | null; // Este es el traveler.id que mandas en el cURL
+      force?: boolean | undefined; // OBS-039: confirma reemplazar a un ocupante o un bloqueo de staff
     },
     agencyId: string,
     userId: string,
@@ -192,6 +198,48 @@ export class TourSeatsService {
             `El grupo aún no cubre el anticipo requerido (${requiredDeposit}) para asignar asiento`,
           );
         }
+      }
+
+      // OBS-039: sin `force`, un asiento bloqueado para staff u ocupado por otro pasajero no se
+      // reemplaza en silencio. Con la fila del tour bloqueada y antes de cualquier escritura. El
+      // mismo pasajero en su asiento (idempotente) no cuenta como ocupante.
+      if (
+        payload.status === "ASSIGNED" &&
+        payload.passengerId &&
+        !payload.force &&
+        activeBookingsId.length > 0
+      ) {
+        const [blocked] = await tx
+          .select({ seatLabel: tourBlockedSeats.seatLabel })
+          .from(tourBlockedSeats)
+          .where(
+            and(eq(tourBlockedSeats.tourId, tourId), eq(tourBlockedSeats.seatLabel, seatLabel)),
+          )
+          .limit(1);
+        if (blocked) {
+          throw new ConflictError(
+            `El asiento ${seatLabel} está reservado para staff.`,
+            CONFLICT_CODE.SEAT_BLOCKED_FOR_STAFF,
+          );
+        }
+
+        const [occupant] = await tx
+          .select({ fullName: travelers.fullName })
+          .from(bookingPassengers)
+          .innerJoin(bookings, eq(bookingPassengers.bookingId, bookings.id))
+          .innerJoin(travelers, eq(bookingPassengers.travelerId, travelers.id))
+          .where(
+            and(
+              eq(bookings.tourId, tourId),
+              ne(bookings.status, "CANCELLED"),
+              isNull(bookings.deletedAt),
+              eq(bookingPassengers.status, "ACTIVE"),
+              eq(bookingPassengers.seatLabel, seatLabel),
+              ne(bookingPassengers.travelerId, payload.passengerId),
+            ),
+          )
+          .limit(1);
+        if (occupant) throw new SeatAlreadyOccupiedError(seatLabel, occupant.fullName);
       }
 
       if (bookingsId.length > 0) {

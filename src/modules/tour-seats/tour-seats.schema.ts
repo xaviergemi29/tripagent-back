@@ -9,4 +9,7 @@ export const updateTourSeatsParamsSchema = z.object({
 export const updateSeatBodySchema = z.object({
   status: z.enum(["AVAILABLE", "ASSIGNED", "BLOCKED"]),
   passengerId: z.uuid().nullable().optional().default(""),
+  // OBS-039: sin `force` (o `false`) asignar un asiento ocupado o bloqueado para staff responde 409;
+  // con `true` el operador confirmó reemplazarlo.
+  force: z.boolean().optional(),
 });
