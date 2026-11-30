@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { buildValidationIssues } from "./shared/utils/validation-issues.util.js";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import {
@@ -84,6 +85,9 @@ const READ_ONLY_ALLOWED_ROUTES = new Set([
   "/api/notifications/read-all",
   "/api/notifications/:id/read",
 ]);
+
+const REGISTER_VALIDATION_MESSAGE =
+  "Algunos datos no cumplen el formato esperado. Revisa la información del titular y de tus acompañantes.";
 
 export const buildApp = async (options: BuildAppOptions = {}) => {
   const isSessionActive = options.isSessionActive ?? AuthService.isSessionActive;
@@ -245,6 +249,21 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
       return reply.status(403).send({ error: error.message, code: error.code });
     }
     const statusCode = (error as { statusCode?: number }).statusCode;
+    const validationError = error as { code?: string; validation?: unknown[]; message: string };
+    if (validationError.code === "FST_ERR_VALIDATION" && validationError.validation) {
+      // Mismo formato de siempre + `issues` (aditivo) para que el front señale el campo.
+      const issues = buildValidationIssues(validationError.validation);
+      const isPublicRegister = request.routeOptions.url?.endsWith("/bookings/public/register");
+      return reply.status(400).send({
+        statusCode: 400,
+        code: validationError.code,
+        error: "Bad Request",
+        message: isPublicRegister
+          ? (issues[0]?.message ?? REGISTER_VALIDATION_MESSAGE)
+          : validationError.message,
+        issues,
+      });
+    }
     if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
       return defaultErrorHandler.call(this, error, request, reply);
     }

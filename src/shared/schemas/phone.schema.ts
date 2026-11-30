@@ -16,19 +16,27 @@ import { isPhoneCountry, normalizePhone, phoneMatchesCountry } from "../utils/ph
 
 export const INVALID_PHONE_MESSAGE = "Número de teléfono inválido";
 
-/** Teléfono obligatorio → E.164. */
-export const phoneSchema = z
-  .string()
-  .trim()
-  .max(30, INVALID_PHONE_MESSAGE)
-  .transform((value, ctx) => {
-    const e164 = normalizePhone(value);
-    if (!e164) {
-      ctx.addIssue({ code: "custom", message: INVALID_PHONE_MESSAGE });
-      return z.NEVER;
-    }
-    return e164;
-  });
+/**
+ * Teléfono obligatorio → E.164. `requiredMessage` es el texto cuando el campo no llega (o no es
+ * texto); cada formulario lo personaliza ("El WhatsApp del titular es obligatorio").
+ */
+export const phoneSchemaWith = (requiredMessage: string) =>
+  z
+    .string({
+      error: (issue) => (issue.input === undefined ? requiredMessage : INVALID_PHONE_MESSAGE),
+    })
+    .trim()
+    .max(30, INVALID_PHONE_MESSAGE)
+    .transform((value, ctx) => {
+      const e164 = normalizePhone(value);
+      if (!e164) {
+        ctx.addIssue({ code: "custom", message: INVALID_PHONE_MESSAGE });
+        return z.NEVER;
+      }
+      return e164;
+    });
+
+export const phoneSchema = phoneSchemaWith("El número de teléfono es obligatorio");
 
 /** Teléfono opcional → E.164; vacío, en blanco o nulo → `undefined`. */
 export const optionalPhoneSchema = z.preprocess(
@@ -39,7 +47,9 @@ export const optionalPhoneSchema = z.preprocess(
 
 /** País del teléfono (ISO 3166-1 alfa-2). Vacío o nulo → `null` (sin confirmar). */
 export const phoneCountrySchema = z
-  .union([z.string().trim().toUpperCase(), z.null()])
+  .union([z.string().trim().toUpperCase(), z.null()], {
+    error: "El país del teléfono no es válido",
+  })
   .optional()
   .transform((value, ctx): CountryCode | null | undefined => {
     if (value === undefined) return undefined;

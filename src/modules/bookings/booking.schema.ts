@@ -19,6 +19,7 @@ import {
   optionalPhoneSchema,
   phoneCountrySchema,
   phoneSchema,
+  phoneSchemaWith,
   refinePhoneCountry,
 } from "../../shared/schemas/phone.schema.js";
 import { refineTravelerPhones } from "../travelers/travelers.schema.js";
@@ -34,7 +35,7 @@ const requiredBirthDate = z
   .pipe(
     z
       .string()
-      .date("Debe ser formato YYYY-MM-DD")
+      .date("La fecha de nacimiento no es válida")
       .refine((date) => !isFutureDate(date), FUTURE_BIRTH_DATE_ERROR),
   );
 
@@ -43,11 +44,15 @@ const emptyToUndefined = z
   .optional()
   .transform((val) => (!val || val.trim() === "" ? undefined : val.trim()));
 
+const boardingPointSchema = z
+  .string({ error: "Debes seleccionar en qué punto subirás al autobús" })
+  .min(1, "Debes seleccionar en qué punto subirás al autobús");
+
 export const mainClientSchema = baseTravelerSchema
   .extend({
-    whatsappPhone: phoneSchema,
+    whatsappPhone: phoneSchemaWith("El WhatsApp del titular es obligatorio"),
     birthDate: requiredBirthDate,
-    boardingPoint: z.string().min(1, "Debes seleccionar en qué punto subirás al autobús"),
+    boardingPoint: boardingPointSchema,
   })
   .superRefine(refineTravelerPhones)
   // Un menor de 18 años nunca es titular de una reserva (decisión del usuario, 2026-11-23).
@@ -60,10 +65,12 @@ export const mainClientSchema = baseTravelerSchema
 const companionSchema = baseTravelerSchema
   .extend({
     id: z.uuid("ID inválido").optional(),
-    passengerType: z.enum(["ADULT", "CHILD"]).default("ADULT"),
+    passengerType: z
+      .enum(["ADULT", "CHILD"], { error: "El tipo de pasajero no es válido" })
+      .default("ADULT"),
     whatsappPhone: optionalPhoneSchema,
     birthDate: requiredBirthDate,
-    boardingPoint: z.string().min(1, "Debes seleccionar en qué punto subirás al autobús"),
+    boardingPoint: boardingPointSchema,
   })
   .superRefine((data, ctx) => {
     refineTravelerPhones(data, ctx);
@@ -78,18 +85,26 @@ const companionSchema = baseTravelerSchema
     }
   });
 
-export const bookingGroupBodySchema = z.object({
-  id: z.uuid("ID inválido").optional(),
-  passengerType: z.enum(["ADULT", "CHILD"]).default("ADULT"),
-  mainClient: mainClientSchema,
-  hasCompanions: z.boolean(),
-  groupId: z.uuid("El groupId debe ser un UUID válido").optional(),
-  companions: z.array(companionSchema),
-});
+export const bookingGroupBodySchema = z.object(
+  {
+    id: z.uuid("ID inválido").optional(),
+    passengerType: z
+      .enum(["ADULT", "CHILD"], { error: "El tipo de pasajero no es válido" })
+      .default("ADULT"),
+    mainClient: mainClientSchema,
+    hasCompanions: z.boolean({ error: "Indica si viajas con acompañantes" }),
+    groupId: z.uuid("El groupId debe ser un UUID válido").optional(),
+    companions: z.array(companionSchema, { error: "La lista de acompañantes no es válida" }),
+  },
+  { error: "Faltan los datos del registro" },
+);
 
 /** Grupo + token del Magic Link (base del registro público). */
 export const createBookingBodySchema = bookingGroupBodySchema.extend({
-  token: z.string().min(1, "El token es inválido o está vacío").max(255),
+  token: z
+    .string({ error: "El token es inválido o está vacío" })
+    .min(1, "El token es inválido o está vacío")
+    .max(255, "El token es inválido o está vacío"),
 });
 
 /**
