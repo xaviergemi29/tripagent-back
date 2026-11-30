@@ -3,6 +3,8 @@
  * Sin base de datos ni `process.env`: el servicio les pasa los datos y la configuración.
  */
 
+import { getEndOfMexicoDay } from "./mexico-date.util.js";
+
 const MX_TIME_ZONE = "America/Mexico_City";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -208,3 +210,33 @@ export const resolveSubscriptionBillingConfig = (
     whatsappSupportNumber: /^\d{10,15}$/.test(whatsapp) ? whatsapp : null,
   };
 };
+
+/** Duración de cada mes pagado del plan (días calendario). */
+export const SUBSCRIPTION_PERIOD_DAYS = 30;
+
+/** Días antes del corte desde los que el panel avisa el vencimiento (espejo del umbral de 5 días del front). */
+export const EXPIRING_WARNING_MAX_DAYS = 5;
+
+/** Suma días calendario a una fecha `YYYY-MM-DD` (sin horario de verano que afecte). */
+const addCalendarDays = (date: string, days: number): string =>
+  new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * Nueva fecha de corte al registrar un pago manual (SPEI): `months × 30` días calendario de CDMX,
+ * al final del día (23:59:59.999). La base es el corte actual si todavía es futuro (no se pierden
+ * días ya pagados); si no hay corte o ya pasó, la base es hoy en CDMX.
+ */
+export const computeActivatedPeriodEnd = (
+  currentPeriodEndsAt: string | null,
+  months: number,
+  now: Date,
+): string => {
+  const hasFutureCutoff =
+    currentPeriodEndsAt !== null && Date.parse(currentPeriodEndsAt) > now.getTime();
+  const base = hasFutureCutoff ? toMexicoDate(new Date(currentPeriodEndsAt)) : toMexicoDate(now);
+  return getEndOfMexicoDay(addCalendarDays(base, months * SUBSCRIPTION_PERIOD_DAYS)).toISOString();
+};
+
+/** Primer día (CDMX, `YYYY-MM-DD`) en que el panel muestra el aviso preventivo de un corte. */
+export const firstExpiringWarningDate = (periodEndsAt: string): string =>
+  addCalendarDays(toMexicoDate(new Date(periodEndsAt)), -EXPIRING_WARNING_MAX_DAYS);
