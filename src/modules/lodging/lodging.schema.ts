@@ -4,6 +4,11 @@ import {
   LODGING_ROOM_TYPES,
 } from "../../shared/constants/domain.constants.js";
 import {
+  phoneCountrySchema,
+  phoneSchema,
+  refinePhoneCountry,
+} from "../../shared/schemas/phone.schema.js";
+import {
   getRoomBedsError,
   LEGACY_ROOM_TYPE_BEDS,
   LODGING_BED_LIMITS,
@@ -60,17 +65,53 @@ const legacyRoomBatchToBeds = (value: unknown): unknown => {
   return { ...value, ...LEGACY_ROOM_TYPE_BEDS[roomType] };
 };
 
+/** Largo máximo de cada nota del hotel (columnas varchar(160)). */
+export const LODGING_HOTEL_NOTES_MAX_LENGTH = 160;
+
+/**
+ * Teléfono del hotel → E.164. `undefined` = no tocar; `null` o en blanco = quitarlo. El país solo
+ * sirve para validar la lada (`refinePhoneCountry`); no se guarda.
+ */
+const hotelPhoneSchema = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+  phoneSchema.nullable().optional(),
+);
+
+/** Nota corta del hotel: se recorta; en blanco o `null` → `null` (quitarla); `undefined` = no tocar. */
+const hotelNotesSchema = (label: string) =>
+  z
+    .string(`${label} debe ser texto`)
+    .trim()
+    .max(
+      LODGING_HOTEL_NOTES_MAX_LENGTH,
+      `${label} no debe superar ${LODGING_HOTEL_NOTES_MAX_LENGTH} caracteres`,
+    )
+    .nullable()
+    .transform((value) => (value ? value : null))
+    .optional();
+
+const hotelNameSchema = z
+  .string("El nombre del hotel es obligatorio")
+  .trim()
+  .min(1, "El nombre del hotel es obligatorio")
+  .max(
+    LODGING_HOTEL_NAME_MAX_LENGTH,
+    `El nombre del hotel no debe superar ${LODGING_HOTEL_NAME_MAX_LENGTH} caracteres`,
+  );
+
+/** Datos opcionales del hotel, compartidos por el alta de habitaciones y la edición del hotel. */
+const hotelDetailsShape = {
+  phone: hotelPhoneSchema,
+  phoneCountry: phoneCountrySchema,
+  checkInNotes: hotelNotesSchema("La nota de registro"),
+  stayNotes: hotelNotesSchema("La nota de estancia"),
+};
+
 /** Lote de habitaciones de un hotel. Claves extra (p. ej. `capacity`) se descartan. */
 export const createLodgingRoomsBodySchema = z
   .object({
-    hotelName: z
-      .string("El nombre del hotel es obligatorio")
-      .trim()
-      .min(1, "El nombre del hotel es obligatorio")
-      .max(
-        LODGING_HOTEL_NAME_MAX_LENGTH,
-        `El nombre del hotel no debe superar ${LODGING_HOTEL_NAME_MAX_LENGTH} caracteres`,
-      ),
+    hotelName: hotelNameSchema,
+    ...hotelDetailsShape,
     rooms: z
       .array(
         z.preprocess(legacyRoomBatchToBeds, roomBatchSchema),
@@ -83,6 +124,7 @@ export const createLodgingRoomsBodySchema = z
       ),
   })
   .superRefine((body, ctx) => {
+    refinePhoneCountry(ctx, body.phone, body.phoneCountry, "phoneCountry");
     const total = body.rooms.reduce((sum, room) => sum + room.quantity, 0);
     if (total > LODGING_MAX_ROOMS_PER_REQUEST) {
       ctx.addIssue({
@@ -90,6 +132,23 @@ export const createLodgingRoomsBodySchema = z
         path: ["rooms"],
         message: `No se pueden crear más de ${LODGING_MAX_ROOMS_PER_REQUEST} habitaciones a la vez`,
       });
+    }
+  });
+
+export const lodgingHotelParamsSchema = lodgingTourParamsSchema.extend({
+  hotelId: z.uuid("El ID del hotel debe ser un UUID válido"),
+});
+
+/** Edición parcial del hotel: al menos un dato; `null` o en blanco limpia los opcionales. */
+export const updateLodgingHotelBodySchema = z
+  .object({ name: hotelNameSchema.optional(), ...hotelDetailsShape })
+  .superRefine((body, ctx) => {
+    refinePhoneCountry(ctx, body.phone, body.phoneCountry, "phoneCountry");
+    const changesSomething = [body.name, body.phone, body.checkInNotes, body.stayNotes].some(
+      (value) => value !== undefined,
+    );
+    if (!changesSomething) {
+      ctx.addIssue({ code: "custom", message: "Indica al menos un dato del hotel por cambiar" });
     }
   });
 
@@ -164,5 +223,6 @@ export const assignLodgingSlotsBodySchema = z
 
 export type LodgingTourParams = z.infer<typeof lodgingTourParamsSchema>;
 export type CreateLodgingRoomsBody = z.infer<typeof createLodgingRoomsBodySchema>;
+export type UpdateLodgingHotelBody = z.infer<typeof updateLodgingHotelBodySchema>;
 export type UpdateLodgingRoomBody = z.infer<typeof updateLodgingRoomBodySchema>;
 export type AssignLodgingSlotsBody = z.infer<typeof assignLodgingSlotsBodySchema>;

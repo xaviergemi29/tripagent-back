@@ -340,6 +340,20 @@ describe("Hospedaje del tour: /api/lodging", () => {
       cookies: cookies(agencyId),
     });
 
+  const hotelUrl = (hotelId: string, tourId = TOUR_ID) =>
+    `/api/lodging/${tourId}/hotels/${hotelId}`;
+
+  const patchHotel = (hotelId: string, payload: unknown, agencyId = AGENCY_A, tourId = TOUR_ID) =>
+    app.inject({
+      method: "PATCH",
+      url: hotelUrl(hotelId, tourId),
+      cookies: cookies(agencyId),
+      payload: payload as Row,
+    });
+
+  const deleteHotel = (hotelId: string, agencyId = AGENCY_A, tourId = TOUR_ID) =>
+    app.inject({ method: "DELETE", url: hotelUrl(hotelId, tourId), cookies: cookies(agencyId) });
+
   const writesOf = (fake: ReturnType<typeof createFakeLodgingDb>) =>
     fake.writes.filter((write) => write.table !== "tours");
 
@@ -352,6 +366,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
       ["DELETE", `${roomUrl(ROOM_MAT)}/slots/1`],
       ["DELETE", roomUrl(ROOM_MAT)],
       ["DELETE", `${roomUrl(ROOM_MAT)}/beds/1`],
+      ["PATCH", hotelUrl(HOTEL_1)],
+      ["DELETE", hotelUrl(HOTEL_1)],
     ] as const) {
       const res = await app.inject({ method, url, payload: {} });
       assert.equal(res.statusCode, 401, `${method} ${url}`);
@@ -379,7 +395,15 @@ describe("Hospedaje del tour: /api/lodging", () => {
         [HOTEL_1, HOTEL_2],
       );
       const [hotel1] = data.hotels;
-      assert.deepEqual(Object.keys(hotel1).sort(), ["createdAt", "id", "name", "rooms"]);
+      assert.deepEqual(Object.keys(hotel1).sort(), [
+        "checkInNotes",
+        "createdAt",
+        "id",
+        "name",
+        "phone",
+        "rooms",
+        "stayNotes",
+      ]);
       assert.deepEqual(
         hotel1.rooms.map((r: Row) => r.id),
         [ROOM_MAT, ROOM_DOUBLE, ROOM_MAT_2],
@@ -702,6 +726,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
           ["DELETE", `${roomUrl(ROOM_MAT)}/slots/1`, undefined],
           ["DELETE", roomUrl(ROOM_MAT), undefined],
           ["DELETE", `${roomUrl(ROOM_MAT)}/beds/1`, undefined],
+          ["PATCH", hotelUrl(HOTEL_1), { name: "Nuevo" }],
+          ["DELETE", hotelUrl(HOTEL_1), undefined],
         ] as const) {
           const res = await readOnlyApp.inject({
             method,
@@ -1232,6 +1258,214 @@ describe("Hospedaje del tour: /api/lodging", () => {
     });
   });
 
+  describe("Datos opcionales del hotel, edición y borrado (RB-HOS-005)", () => {
+    const hotelOf = (res: { json: () => { data: { hotels: Row[] } } }, id: string) =>
+      res.json().data.hotels.find((h) => h.id === id)!;
+
+    it("el alta guarda teléfono en E.164 y notas recortadas, y GET los devuelve", async () => {
+      createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
+      const res = await postRooms({
+        hotelName: "Hotel Nuevo",
+        phone: "228 123 4567",
+        phoneCountry: "MX",
+        checkInNotes: "  Check-in 3 PM  ",
+        stayNotes: "Desayuno incluido",
+        rooms: [beds(1, 0)],
+      });
+      assert.equal(res.statusCode, 201);
+      const created = res.json().data.hotel;
+      assert.equal(created.phone, "+522281234567");
+      assert.equal(created.checkInNotes, "Check-in 3 PM");
+      assert.equal(created.stayNotes, "Desayuno incluido");
+      const listed = (await getLodging()).json().data.hotels[0];
+      assert.deepEqual(
+        [listed.phone, listed.checkInNotes, listed.stayNotes],
+        ["+522281234567", "Check-in 3 PM", "Desayuno incluido"],
+      );
+    });
+
+    it("sin datos opcionales: los tres campos llegan en null", async () => {
+      createFakeLodgingDb(baseTables());
+      const hotel = hotelOf(await getLodging(), HOTEL_1);
+      assert.equal(hotel.phone, null);
+      assert.equal(hotel.checkInNotes, null);
+      assert.equal(hotel.stayNotes, null);
+    });
+
+    it("teléfono inválido → 400 en español con issue en path phone; sin escribir", async () => {
+      const fake = createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
+      const res = await postRooms({ hotelName: "H", phone: "123", rooms: [beds(1, 0)] });
+      assert.equal(res.statusCode, 400);
+      const issue = res.json().issues.find((i: { path: string[] }) => i.path[0] === "phone");
+      assert.equal(issue.message, "Número de teléfono inválido");
+      const tooLong = await postRooms({
+        hotelName: "H",
+        checkInNotes: "x".repeat(161),
+        rooms: [beds(1, 0)],
+      });
+      assert.equal(tooLong.statusCode, 400);
+      assert.equal(writesOf(fake).length, 0);
+    });
+
+    it("hotel existente por nombre: solo actualiza lo definido y no pisa con undefined", async () => {
+      const fake = createFakeLodgingDb(
+        baseTables({
+          tour_hotels: [
+            {
+              id: HOTEL_1,
+              agencyId: AGENCY_A,
+              tourId: TOUR_ID,
+              name: "Hotel Real",
+              phone: "+522281111111",
+              checkInNotes: "Nota vieja",
+              stayNotes: "Estancia vieja",
+              createdAt: "2026-11-20T10:00:00.000Z",
+            },
+          ],
+        }),
+      );
+      const res = await postRooms({
+        hotelName: " hotel REAL ",
+        stayNotes: "Estancia nueva",
+        rooms: [beds(0, 1)],
+      });
+      assert.equal(res.statusCode, 201);
+      const stored = fake.tables.tour_hotels[0]!;
+      assert.equal(stored.phone, "+522281111111");
+      assert.equal(stored.checkInNotes, "Nota vieja");
+      assert.equal(stored.stayNotes, "Estancia nueva");
+      assert.equal(res.json().data.hotel.phone, "+522281111111");
+
+      const cleared = await postRooms({
+        hotelName: "Hotel Real",
+        phone: "",
+        checkInNotes: null,
+        rooms: [beds(0, 1)],
+      });
+      assert.equal(cleared.statusCode, 201);
+      assert.equal(fake.tables.tour_hotels[0]!.phone, null);
+      assert.equal(fake.tables.tour_hotels[0]!.checkInNotes, null);
+      assert.equal(fake.tables.tour_hotels[0]!.stayNotes, "Estancia nueva");
+    });
+
+    it("PATCH edita nombre, teléfono y notas, y limpia con null o cadena vacía", async () => {
+      const fake = createFakeLodgingDb(baseTables());
+      const res = await patchHotel(HOTEL_1, {
+        name: "  Hotel Real Plaza ",
+        phone: "+52 228 123 4567",
+        phoneCountry: "MX",
+        checkInNotes: "Llegada 2 PM",
+        stayNotes: "Alberca",
+      });
+      assert.equal(res.statusCode, 200);
+      const { hotel } = res.json().data;
+      assert.equal(hotel.id, HOTEL_1);
+      assert.equal(hotel.name, "Hotel Real Plaza");
+      assert.equal(hotel.phone, "+522281234567");
+      assert.equal(hotel.rooms.length, 3);
+      assert.equal(fake.tables.tour_hotels.find((h) => h.id === HOTEL_1)!.name, "Hotel Real Plaza");
+
+      const cleared = await patchHotel(HOTEL_1, { phone: null, checkInNotes: "", stayNotes: null });
+      assert.equal(cleared.statusCode, 200);
+      const after = cleared.json().data.hotel;
+      assert.deepEqual([after.phone, after.checkInNotes, after.stayNotes], [null, null, null]);
+      assert.equal(after.name, "Hotel Real Plaza");
+    });
+
+    it("PATCH: body vacío, país que no corresponde o teléfono inválido → 400", async () => {
+      const fake = createFakeLodgingDb(baseTables());
+      assert.equal((await patchHotel(HOTEL_1, {})).statusCode, 400);
+      assert.equal((await patchHotel(HOTEL_1, { phoneCountry: "MX" })).statusCode, 400);
+      assert.equal((await patchHotel(HOTEL_1, { name: "   " })).statusCode, 400);
+      assert.equal(
+        (await patchHotel(HOTEL_1, { phone: "+522281234567", phoneCountry: "US" })).statusCode,
+        400,
+      );
+      const bad = await patchHotel(HOTEL_1, { phone: "abc" });
+      assert.equal(bad.statusCode, 400);
+      assert.equal(bad.json().issues[0].path[0], "phone");
+      assert.equal(writesOf(fake).length, 0);
+    });
+
+    it("PATCH: nombre repetido en otro hotel del tour → 409; el mismo nombre o el de otro tour sí", async () => {
+      const fake = createFakeLodgingDb(baseTables());
+      const dup = await patchHotel(HOTEL_1, { name: " HOTEL mar " });
+      assert.equal(dup.statusCode, 409);
+      assert.equal(dup.json().error, "Ya existe un hotel con ese nombre en este tour");
+      assert.equal(writesOf(fake).length, 0);
+      assert.equal((await patchHotel(HOTEL_1, { name: "hotel real" })).statusCode, 200);
+      assert.equal((await patchHotel(HOTEL_1, { name: "Otro" })).statusCode, 200);
+    });
+
+    it("PATCH y DELETE: hotel de otro tour, de otra agencia o inexistente → 404 sin escribir", async () => {
+      const fake = createFakeLodgingDb(baseTables());
+      for (const call of [
+        () => patchHotel(OTHER_TOUR_HOTEL, { name: "X" }),
+        () => patchHotel(HOTEL_1, { name: "X" }, AGENCY_B),
+        () => patchHotel(uuid("f", 99), { name: "X" }),
+        () => patchHotel(HOTEL_1, { name: "X" }, AGENCY_A, OTHER_TOUR_ID),
+        () => deleteHotel(OTHER_TOUR_HOTEL),
+        () => deleteHotel(HOTEL_1, AGENCY_B),
+        () => deleteHotel(uuid("f", 99)),
+        () => deleteHotel(HOTEL_1, AGENCY_A, OTHER_TOUR_ID),
+      ]) {
+        assert.equal((await call()).statusCode, 404);
+      }
+      assert.equal((await patchHotel("no-es-uuid", { name: "X" })).statusCode, 400);
+      assert.equal(writesOf(fake).length, 0);
+      assert.equal(fake.tables.tour_hotels.length, 3);
+    });
+
+    it("DELETE borra hotel, habitaciones y camas; cuenta solo pasajeros vigentes y los libera", async () => {
+      const fake = createFakeLodgingDb(
+        baseTables({
+          tour_hotel_room_assignments: [
+            assignment(ROOM_MAT, HOTEL_1, 1, P_TITULAR),
+            assignment(ROOM_MAT, HOTEL_1, 2, P_DROPPED), // no vigente
+            assignment(ROOM_DOUBLE, HOTEL_1, 1, P_COMPANION),
+            assignment(ROOM_TRIPLE_H2, HOTEL_2, 1, P_TITULAR), // otro hotel: se conserva
+          ],
+        }),
+      );
+      const before = (await getLodging()).json().data;
+      assert.equal(before.passengers.length, 3);
+
+      const res = await deleteHotel(HOTEL_1);
+      assert.equal(res.statusCode, 200);
+      assert.deepEqual(res.json(), {
+        data: { deletedHotelId: HOTEL_1, deletedRoomsCount: 3, releasedPassengersCount: 2 },
+      });
+      assert.deepEqual(
+        fake.tables.tour_hotels.map((h) => h.id),
+        [HOTEL_2, OTHER_TOUR_HOTEL],
+      );
+      assert.deepEqual(
+        fake.tables.tour_hotel_rooms.map((r) => r.id),
+        [ROOM_TRIPLE_H2, ROOM_OTHER_TOUR],
+      );
+      assert.deepEqual(
+        fake.tables.tour_hotel_room_assignments.map((a) => a.roomId),
+        [ROOM_TRIPLE_H2],
+      );
+      // Reservas y pasajeros intactos.
+      assert.equal(fake.tables.booking_passengers.length, 7);
+      assert.equal(fake.tables.bookings.length, 5);
+      const lodging = (await getLodging()).json().data;
+      assert.equal(lodging.hotels.length, 1);
+      assert.equal(lodging.passengers.length, 3);
+    });
+
+    it("DELETE de un hotel sin camas ni habitaciones responde ceros", async () => {
+      createFakeLodgingDb(baseTables({ tour_hotel_rooms: [] }));
+      const res = await deleteHotel(HOTEL_2);
+      assert.deepEqual(res.json().data, {
+        deletedHotelId: HOTEL_2,
+        deletedRoomsCount: 0,
+        releasedPassengersCount: 0,
+      });
+    });
+  });
+
   it("Modo Auditoría (FINALIZADO o CANCELADO) → 409 sin escribir en ninguna mutación", async () => {
     for (const overrides of [
       { departureDateTime: "2020-01-01", returnDate: null },
@@ -1249,6 +1483,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
         await unassign(ROOM_MAT, 1),
         await deleteRoom(ROOM_MAT),
         await deleteBed(ROOM_TRIPLE_H2, 1),
+        await patchHotel(HOTEL_1, { name: "Otro nombre" }),
+        await deleteHotel(HOTEL_1),
       ];
       for (const res of responses) assert.equal(res.statusCode, 409);
       assert.equal(writesOf(fake).length, 0);

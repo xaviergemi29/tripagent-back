@@ -728,6 +728,10 @@ export const tourHotels = pgTable(
       .references(() => tours.id, { onDelete: "cascade" })
       .notNull(),
     name: varchar("name", { length: 120 }).notNull(),
+    // Datos opcionales del hotel: teléfono en E.164 (el país solo viaja en el envío) y notas cortas.
+    phone: varchar("phone", { length: 30 }),
+    checkInNotes: varchar("check_in_notes", { length: 160 }),
+    stayNotes: varchar("stay_notes", { length: 160 }),
     createdByUserId: uuid("created_by_user_id").references(() => agencyUsers.id, {
       onDelete: "set null",
     }),

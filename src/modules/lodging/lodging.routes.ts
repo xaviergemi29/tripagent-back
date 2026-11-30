@@ -3,9 +3,11 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import {
   assignLodgingSlotsBodySchema,
   createLodgingRoomsBodySchema,
+  lodgingHotelParamsSchema,
   lodgingRoomParamsSchema,
   lodgingSlotParamsSchema,
   lodgingTourParamsSchema,
+  updateLodgingHotelBodySchema,
   updateLodgingRoomBodySchema,
 } from "./lodging.schema.js";
 import { LodgingService, ROOM_NUMBER_IN_USE } from "./lodging.service.js";
@@ -44,6 +46,38 @@ export async function lodgingRoutes(app: FastifyInstance) {
         request.user.id,
       );
       return reply.status(201).send({ data: result });
+    },
+  );
+
+  // Edita el hotel (nombre, teléfono, notas). Nombre repetido en el tour → 409.
+  server.patch(
+    "/:tourId/hotels/:hotelId",
+    {
+      onRequest: [app.authenticate],
+      schema: { params: lodgingHotelParamsSchema, body: updateLodgingHotelBodySchema },
+    },
+    async (request, reply) => {
+      const hotel = await LodgingService.updateHotel(
+        request.params.tourId,
+        request.params.hotelId,
+        request.body,
+        request.user.agencyId,
+      );
+      return reply.send({ data: { hotel } });
+    },
+  );
+
+  // Elimina el hotel con sus habitaciones y camas; los pasajeros vuelven a "sin habitación".
+  server.delete(
+    "/:tourId/hotels/:hotelId",
+    { onRequest: [app.authenticate], schema: { params: lodgingHotelParamsSchema } },
+    async (request, reply) => {
+      const result = await LodgingService.deleteHotel(
+        request.params.tourId,
+        request.params.hotelId,
+        request.user.agencyId,
+      );
+      return reply.send({ data: result });
     },
   );
 

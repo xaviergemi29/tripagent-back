@@ -31,10 +31,13 @@ import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.uti
 import type {
   AssignLodgingSlotsBody,
   CreateLodgingRoomsBody,
+  UpdateLodgingHotelBody,
   UpdateLodgingRoomBody,
 } from "./lodging.schema.js";
 
 const TOUR_NOT_FOUND = "Tour no encontrado";
+const HOTEL_NOT_FOUND = "Hotel no encontrado";
+export const HOTEL_NAME_IN_USE = "Ya existe un hotel con ese nombre en este tour";
 const ROOM_NOT_FOUND = "Habitación no encontrada";
 const PASSENGER_NOT_FOUND = "Pasajero no encontrado";
 const SLOT_EMPTY = "No hay un pasajero asignado en esa cama";
@@ -65,6 +68,10 @@ export interface LodgingRoom {
 export interface LodgingHotel {
   id: string;
   name: string;
+  /** E.164; null si no se capturó. */
+  phone: string | null;
+  checkInNotes: string | null;
+  stayNotes: string | null;
   createdAt: string;
   rooms: LodgingRoom[];
 }
@@ -93,6 +100,31 @@ const ROOM_COLUMNS = {
   roomNumber: tourHotelRooms.roomNumber,
   status: tourHotelRooms.status,
 } as const;
+
+/** Columnas del hotel (lista blanca). */
+const HOTEL_COLUMNS = {
+  id: tourHotels.id,
+  name: tourHotels.name,
+  phone: tourHotels.phone,
+  checkInNotes: tourHotels.checkInNotes,
+  stayNotes: tourHotels.stayNotes,
+  createdAt: tourHotels.createdAt,
+} as const;
+
+type HotelRow = Omit<LodgingHotel, "rooms">;
+
+/** Solo los datos opcionales del hotel que el body define (`undefined` = no tocar). */
+function pickHotelDetails(body: {
+  phone?: string | null | undefined;
+  checkInNotes?: string | null | undefined;
+  stayNotes?: string | null | undefined;
+}): Partial<Pick<HotelRow, "phone" | "checkInNotes" | "stayNotes">> {
+  const details: Partial<Pick<HotelRow, "phone" | "checkInNotes" | "stayNotes">> = {};
+  if (body.phone !== undefined) details.phone = body.phone;
+  if (body.checkInNotes !== undefined) details.checkInNotes = body.checkInNotes;
+  if (body.stayNotes !== undefined) details.stayNotes = body.stayNotes;
+  return details;
+}
 
 /** Titular ACTUAL de la reserva (`bookings.travelerId`): da el nombre del grupo. */
 const groupTitular = alias(travelers, "group_titular");
@@ -288,7 +320,7 @@ export class LodgingService {
 
     const [hotelRows, roomRows, passengers, slots] = await Promise.all([
       db
-        .select({ id: tourHotels.id, name: tourHotels.name, createdAt: tourHotels.createdAt })
+        .select(HOTEL_COLUMNS)
         .from(tourHotels)
         .where(and(eq(tourHotels.tourId, tourId), eq(tourHotels.agencyId, agencyId)))
         .orderBy(asc(tourHotels.createdAt), asc(tourHotels.id)),
@@ -302,9 +334,7 @@ export class LodgingService {
 
     const rooms = sortByPosition(roomRows);
     const hotels: LodgingHotel[] = hotelRows.map((hotel) => ({
-      id: hotel.id,
-      name: hotel.name,
-      createdAt: hotel.createdAt,
+      ...hotel,
       rooms: rooms
         .filter((room) => room.hotelId === hotel.id)
         .map((room) => toRoomView(room, slots)),
@@ -363,7 +393,7 @@ export class LodgingService {
 
       // Pocos hoteles por tour: se comparan los nombres en memoria con la misma normalización.
       const tourHotelRows = await tx
-        .select({ id: tourHotels.id, name: tourHotels.name, createdAt: tourHotels.createdAt })
+        .select(HOTEL_COLUMNS)
         .from(tourHotels)
         .where(and(eq(tourHotels.tourId, tourId), eq(tourHotels.agencyId, agencyId)));
 
@@ -372,8 +402,9 @@ export class LodgingService {
         (hotel) => normalizeHotelName(hotel.name) === wantedName,
       );
       const now = new Date().toISOString();
+      const details = pickHotelDetails(body);
 
-      let hotel = existingHotel;
+      let hotel: HotelRow | undefined;
       let existingRooms: RoomRow[] = [];
       let existingSlots: SlotRow[] = [];
       if (existingHotel) {
@@ -394,8 +425,9 @@ export class LodgingService {
         );
         await tx
           .update(tourHotels)
-          .set({ updatedAt: now })
+          .set({ ...details, updatedAt: now })
           .where(and(eq(tourHotels.id, existingHotel.id), eq(tourHotels.agencyId, agencyId)));
+        hotel = { ...existingHotel, ...details };
       } else {
         [hotel] = await tx
           .insert(tourHotels)
@@ -403,10 +435,13 @@ export class LodgingService {
             agencyId,
             tourId,
             name: body.hotelName,
+            phone: details.phone ?? null,
+            checkInNotes: details.checkInNotes ?? null,
+            stayNotes: details.stayNotes ?? null,
             createdByUserId: userId,
             updatedAt: now,
           })
-          .returning({ id: tourHotels.id, name: tourHotels.name, createdAt: tourHotels.createdAt });
+          .returning(HOTEL_COLUMNS);
       }
       if (!hotel) throw new Error("No se pudo registrar el hotel");
       const hotelId = hotel.id;
@@ -430,15 +465,112 @@ export class LodgingService {
 
       return {
         hotel: {
-          id: hotel.id,
-          name: hotel.name,
-          createdAt: hotel.createdAt,
+          ...hotel,
           rooms: sortByPosition([...existingRooms, ...createdRooms]).map((room) =>
             toRoomView(room, existingSlots),
           ),
         },
         createdRooms: createdRooms.length,
         createdCapacity: sumCapacity(createdRooms),
+      };
+    });
+  }
+
+  /**
+   * Edita el hotel (parcial): nombre y datos opcionales (`null` los limpia). Un nombre que ya usa
+   * otro hotel del tour (misma normalización que el alta) → 409. Hotel ajeno → 404.
+   */
+  static async updateHotel(
+    tourId: string,
+    hotelId: string,
+    body: UpdateLodgingHotelBody,
+    agencyId: string,
+  ): Promise<LodgingHotel> {
+    return db.transaction(async (tx) => {
+      await lockLodgingTour(tx, tourId, agencyId);
+      const tourHotelRows = await tx
+        .select(HOTEL_COLUMNS)
+        .from(tourHotels)
+        .where(and(eq(tourHotels.tourId, tourId), eq(tourHotels.agencyId, agencyId)));
+      const hotel = tourHotelRows.find((row) => row.id === hotelId);
+      if (!hotel) throw new NotFoundError(HOTEL_NOT_FOUND);
+
+      if (body.name !== undefined) {
+        const wantedName = normalizeHotelName(body.name);
+        const duplicate = tourHotelRows.some(
+          (row) => row.id !== hotel.id && normalizeHotelName(row.name) === wantedName,
+        );
+        if (duplicate) throw new ConflictError(HOTEL_NAME_IN_USE);
+      }
+
+      const changes = {
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...pickHotelDetails(body),
+      };
+      await tx
+        .update(tourHotels)
+        .set({ ...changes, updatedAt: new Date().toISOString() })
+        .where(and(eq(tourHotels.id, hotel.id), eq(tourHotels.agencyId, agencyId)));
+
+      const [roomRows, slots] = await Promise.all([
+        tx
+          .select(ROOM_COLUMNS)
+          .from(tourHotelRooms)
+          .where(and(eq(tourHotelRooms.hotelId, hotel.id), eq(tourHotelRooms.agencyId, agencyId))),
+        fetchActiveSlots(tx, tourId, agencyId, eq(tourHotelRoomAssignments.hotelId, hotel.id)),
+      ]);
+      return {
+        ...hotel,
+        ...changes,
+        rooms: sortByPosition(roomRows).map((room) => toRoomView(room, slots)),
+      };
+    });
+  }
+
+  /**
+   * Elimina el hotel (borrado físico; habitaciones y camas asignadas caen por cascade). Las reservas
+   * y los pasajeros no se tocan: vuelven a "sin habitación". `releasedPassengersCount` = pasajeros
+   * vigentes que tenían cama en el hotel.
+   */
+  static async deleteHotel(
+    tourId: string,
+    hotelId: string,
+    agencyId: string,
+  ): Promise<{
+    deletedHotelId: string;
+    deletedRoomsCount: number;
+    releasedPassengersCount: number;
+  }> {
+    return db.transaction(async (tx) => {
+      await lockLodgingTour(tx, tourId, agencyId);
+      const [hotel] = await tx
+        .select({ id: tourHotels.id })
+        .from(tourHotels)
+        .where(
+          and(
+            eq(tourHotels.id, hotelId),
+            eq(tourHotels.tourId, tourId),
+            eq(tourHotels.agencyId, agencyId),
+          ),
+        );
+      if (!hotel) throw new NotFoundError(HOTEL_NOT_FOUND);
+
+      const [rooms, activeSlots] = await Promise.all([
+        tx
+          .select({ id: tourHotelRooms.id })
+          .from(tourHotelRooms)
+          .where(and(eq(tourHotelRooms.hotelId, hotel.id), eq(tourHotelRooms.agencyId, agencyId))),
+        fetchActiveSlots(tx, tourId, agencyId, eq(tourHotelRoomAssignments.hotelId, hotel.id)),
+      ]);
+
+      await tx
+        .delete(tourHotels)
+        .where(and(eq(tourHotels.id, hotel.id), eq(tourHotels.agencyId, agencyId)));
+
+      return {
+        deletedHotelId: hotel.id,
+        deletedRoomsCount: rooms.length,
+        releasedPassengersCount: new Set(activeSlots.map((slot) => slot.bookingPassengerId)).size,
       };
     });
   }

@@ -344,6 +344,13 @@
       "when": 1795991456365,
       "tag": "0048_swift_piledriver",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796065890913,
+      "tag": "0049_fixed_microchip",
+      "breakpoints": true
     }
   ]
 }

@@ -142,6 +142,10 @@ const UNIQUE_INDEXES: Record<string, { name: string; fields: string[]; partial?:
 /** `ON DELETE CASCADE` simulados: tabla borrada → [tabla hija, columna FK]. */
 const CASCADES: Record<string, [string, string][]> = {
   tour_hotel_rooms: [["tour_hotel_room_assignments", "roomId"]],
+  tour_hotels: [
+    ["tour_hotel_rooms", "hotelId"],
+    ["tour_hotel_room_assignments", "hotelId"],
+  ],
 };
 
 /** Lanza un 23505 si `row` choca con otra fila de `rows` en algún índice único de la tabla. */
