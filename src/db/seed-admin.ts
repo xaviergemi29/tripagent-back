@@ -2,6 +2,7 @@ import { db } from "../db/index.js";
 import { agencies, agencyUsers } from "../db/schema.js";
 import bcrypt from "bcryptjs";
 import { parseArgs } from "node:util";
+import { newPasswordSchema } from "../shared/schemas/password.schema.js";
 import { isPhoneCountry, normalizePhone } from "../shared/utils/phone.util.js";
 
 /**
@@ -13,7 +14,7 @@ import { isPhoneCountry, normalizePhone } from "../shared/utils/phone.util.js";
  *   --email="contacto@brujitours.com" \
  *   --phone="2281234567" --phoneCountry="MX" \
  *   --adminName="Jackie Admin" \
- *   --adminPassword="PasswordSeguro123"
+ *   --adminPassword="mi viaje a oaxaca"
  *
  * El logotipo no se pasa aquí: la agencia lo sube como archivo desde Configuración
  * (POST /api/agencies/logo → agencies.logoPath).
@@ -38,16 +39,16 @@ async function provisionTenant() {
   const agencyEmail = values.email;
   const agencyPhone = values.phone;
   const adminName = values.adminName || `${agencyName} Admin`;
-  const adminPassword = values.adminPassword;
+  const adminPasswordInput = values.adminPassword;
 
   // 2. Validación de presencia de parámetros obligatorios
-  if (!agencyName || !agencyEmail || !adminPassword) {
+  if (!agencyName || !agencyEmail || !adminPasswordInput) {
     console.error(
       "❌ Error: Faltan argumentos obligatorios.\n\n" +
         "Parámetros requeridos:\n" +
         '  --name="Nombre Agencia"\n' +
         '  --email="email@agencia.com"\n' +
-        '  --adminPassword="Password123"\n\n' +
+        '  --adminPassword="contraseña de 8 a 72 caracteres, no obvia"\n\n' +
         "Parámetros opcionales:\n" +
         '  --phone="2281234567" (número nacional, o "+12125551234" junto con --phoneCountry="US")\n' +
         '  --phoneCountry="MX" (país del teléfono, ISO alfa-2; por defecto MX)\n' +
@@ -55,6 +56,16 @@ async function provisionTenant() {
     );
     process.exit(1);
   }
+
+  // Misma política que /registro y el cambio de contraseña: recortada, 8–72 y no trivial.
+  const passwordCheck = newPasswordSchema.safeParse(adminPasswordInput);
+  if (!passwordCheck.success) {
+    console.error(
+      `❌ Error: --adminPassword no es válida. ${passwordCheck.error.issues[0]?.message}`,
+    );
+    process.exit(1);
+  }
+  const adminPassword = passwordCheck.data;
 
   // Teléfono internacional (2026-11-16): se guarda en E.164 con su país.
   const phoneCountry = (values.phoneCountry ?? "MX").toUpperCase();

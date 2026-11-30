@@ -1,4 +1,5 @@
 import z from "zod";
+import { newPasswordSchema, passwordSchema } from "../../shared/schemas/password.schema.js";
 import {
   phoneCountrySchema,
   phoneSchema,
@@ -9,14 +10,15 @@ export const loginBodySchema = z.object({
   // trim/minúsculas ANTES de validar: z.email().trim() valida primero y rechazaba " a@b.mx"
   // (2026-11-22). Los correos se guardan en minúsculas (CLI y /registro).
   email: z.string().trim().toLowerCase().pipe(z.email("Correo electrónico inválido")),
-  password: z.string().min(6, "La contraseña debe tener al menos 6 caracteres"),
+  // Recortada y 8–72, sin la lista de triviales (no se bloquea a quien ya tiene una cuenta).
+  password: passwordSchema,
 });
 
 export const changePasswordBodySchema = z
   .object({
-    currentPassword: z.string().min(1, "La contraseña actual es requerida"),
-    newPassword: z.string().min(6, "La nueva contraseña debe tener al menos 6 caracteres"),
-    confirmPassword: z.string().min(6, "Confirma la nueva contraseña"),
+    currentPassword: passwordSchema,
+    newPassword: newPasswordSchema,
+    confirmPassword: z.string().trim().min(1, "Confirma la nueva contraseña"),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
     message: "Las contraseñas no coinciden",
@@ -51,10 +53,7 @@ export const registerAgencyBodySchema = z
     whatsappCountry: phoneCountrySchema,
     // trim/minúsculas ANTES de validar (z.email().trim() valida primero y rechaza " a@b.mx").
     email: z.string().trim().toLowerCase().pipe(z.email("Ingresa un correo electrónico válido")),
-    password: z
-      .string()
-      .min(8, "La contraseña debe tener mínimo 8 caracteres")
-      .max(72, "La contraseña es demasiado larga"),
+    password: newPasswordSchema,
     plan: z.string().trim().max(40).optional(),
   })
   .superRefine((data, ctx) =>
