@@ -6,6 +6,7 @@ import type { SubscriptionCancellationReason } from "../../shared/constants/doma
 import {
   SUBSCRIPTION_PLAN,
   buildSpeiReference,
+  computeDaysUntilExpiration,
   computeTrialProgress,
   isAgencyReadOnly,
   isPeriodExpired,
@@ -91,16 +92,30 @@ export class AgencySubscriptionService {
 
     const trialEndsAt = resolveTrialEndsAt(agency.trialEndsAt, agency.createdAt);
     const trialProgress = computeTrialProgress(trialEndsAt, now);
+    // Modo Solo Lectura (2026-11-18): el front lo usa tal cual, sin recalcular la regla.
+    const isReadOnly = isSubscriptionReadOnly(
+      agency.subscriptionStatus,
+      trialProgress.trialExpired,
+      isPeriodExpired(agency.subscriptionPeriodEndsAt, now),
+    );
 
     return {
       status: agency.subscriptionStatus,
       ...trialProgress,
-      // Modo Solo Lectura (2026-11-18): el front lo usa tal cual, sin recalcular la regla.
-      isReadOnly: isSubscriptionReadOnly(
-        agency.subscriptionStatus,
-        trialProgress.trialExpired,
-        isPeriodExpired(agency.subscriptionPeriodEndsAt, now),
-      ),
+      isReadOnly,
+      // Aviso preventivo del panel: días calendario de CDMX para el vencimiento; `null` sin
+      // vencimiento próximo que avisar, y siempre `null` en Solo Lectura (ya rige el banner crítico).
+      daysUntilExpiration: isReadOnly
+        ? null
+        : computeDaysUntilExpiration(
+            {
+              status: agency.subscriptionStatus,
+              trialExpired: trialProgress.trialExpired,
+              trialDaysRemaining: trialProgress.trialDaysRemaining,
+              periodEndsAt: agency.subscriptionPeriodEndsAt,
+            },
+            now,
+          ),
       trialEndsAt,
       // Fin del periodo pagado (plan activo o baja programada): el registrado o, sin fecha, el fin
       // del mes en curso. En prueba o con el plan vencido no aplica.

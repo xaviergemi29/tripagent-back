@@ -80,6 +80,34 @@ export const isSubscriptionReadOnly = (
 export const isPeriodExpired = (periodEndsAt: string | null, now: Date): boolean =>
   periodEndsAt !== null && now.getTime() >= Date.parse(periodEndsAt);
 
+/** Datos que deciden cuántos días faltan para que la suscripción deje de operar. */
+export interface DaysUntilExpirationInput {
+  status: string;
+  trialExpired: boolean;
+  trialDaysRemaining: number;
+  /** Fecha de corte REGISTRADA (`agencies.subscriptionPeriodEndsAt`), sin el respaldo de fin de mes. */
+  periodEndsAt: string | null;
+}
+
+/**
+ * Días calendario de CDMX que faltan para el vencimiento (aviso preventivo del panel). `0` = vence
+ * hoy. `null` cuando no hay un vencimiento próximo que avisar: prueba vencida, `past_due`,
+ * `canceled`, o plan activo / baja programada sin fecha de corte registrada o con la fecha ya
+ * pasada. Con la prueba, es el mismo valor que `trialDaysRemaining`; con el periodo pagado usa la
+ * misma regla de días calendario. No se usa el fin de mes de respaldo: sin fecha registrada no hay
+ * vencimiento real que avisar (`isPeriodExpired` tampoco lo trata como corte).
+ */
+export const computeDaysUntilExpiration = (
+  input: DaysUntilExpirationInput,
+  now: Date,
+): number | null => {
+  if (input.status === "trialing") return input.trialExpired ? null : input.trialDaysRemaining;
+  if (input.status !== "active" && input.status !== "cancel_scheduled") return null;
+  if (input.periodEndsAt === null || isPeriodExpired(input.periodEndsAt, now)) return null;
+  const remaining = diffCalendarDays(toMexicoDate(now), toMexicoDate(new Date(input.periodEndsAt)));
+  return Math.max(0, remaining);
+};
+
 /**
  * Último instante del mes en curso en hora de CDMX (23:59:59.999, UTC−6 fijo desde 2022: sin horario
  * de verano). Corte de una baja cuando la agencia no tiene fecha de fin de periodo registrada

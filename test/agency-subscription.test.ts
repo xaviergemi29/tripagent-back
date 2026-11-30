@@ -5,6 +5,7 @@ import { Agency } from "../src/modules/agencies/agency.service.js";
 import { AgencySubscriptionService } from "../src/modules/agencies/agency-subscription.service.js";
 import {
   buildSpeiReference,
+  computeDaysUntilExpiration,
   computeTrialProgress,
   resolveSubscriptionBillingConfig,
   resolveTrialEndsAt,
@@ -188,6 +189,200 @@ describe("PATCH /api/agencies no toca la suscripción", () => {
     assert.equal(body.name, "Bruji Tours");
     for (const key of ["subscriptionStatus", "trialEndsAt", "isActive"]) {
       assert.ok(!(key in body), `${key} no debe llegar al servicio`);
+    }
+  });
+});
+
+// Aviso preventivo del panel (2026-11-30): `daysUntilExpiration` en días calendario de CDMX.
+describe("Días para el vencimiento (computeDaysUntilExpiration)", () => {
+  // 2026-11-22 12:00 CDMX (UTC−6 fijo).
+  const NOW = new Date("2026-11-22T18:00:00Z");
+  // Los cortes se registran al final del día en CDMX (23:59:59.999 −06:00 = 05:59:59.999Z del día siguiente).
+  const endOfDay = (day: string) => `${day}T05:59:59.999Z`;
+  const input = (overrides: Partial<Parameters<typeof computeDaysUntilExpiration>[0]>) => ({
+    status: "active",
+    trialExpired: false,
+    trialDaysRemaining: 30,
+    periodEndsAt: null,
+    ...overrides,
+  });
+
+  it("trialing: es el mismo valor que trialDaysRemaining; vencida → null", () => {
+    for (const trialDaysRemaining of [5, 1, 0]) {
+      assert.equal(
+        computeDaysUntilExpiration(input({ status: "trialing", trialDaysRemaining }), NOW),
+        trialDaysRemaining,
+      );
+    }
+    assert.equal(
+      computeDaysUntilExpiration(
+        input({ status: "trialing", trialExpired: true, trialDaysRemaining: 0 }),
+        NOW,
+      ),
+      null,
+    );
+  });
+
+  it("active: días calendario hasta el corte registrado (5, 1 y 0 = hoy)", () => {
+    // Corte el día 27 (hoy es 22) → 5; el 23 → 1; el 22 → 0.
+    assert.equal(
+      computeDaysUntilExpiration(input({ periodEndsAt: endOfDay("2026-11-28") }), NOW),
+      5,
+    );
+    assert.equal(
+      computeDaysUntilExpiration(input({ periodEndsAt: endOfDay("2026-11-24") }), NOW),
+      1,
+    );
+    assert.equal(
+      computeDaysUntilExpiration(input({ periodEndsAt: endOfDay("2026-11-23") }), NOW),
+      0,
+    );
+  });
+
+  it("cuenta días del calendario de CDMX, no de UTC", () => {
+    // 14:00 CDMX del 22 y corte a las 23:59 CDMX del 22: en UTC son los días 22 y 23 (daría 1).
+    assert.equal(
+      computeDaysUntilExpiration(
+        input({ periodEndsAt: "2026-11-23T05:59:59.999Z" }),
+        new Date("2026-11-22T20:00:00Z"),
+      ),
+      0,
+    );
+  });
+
+  it("plan activo sin fecha registrada o con la fecha vencida → null", () => {
+    assert.equal(computeDaysUntilExpiration(input({ periodEndsAt: null }), NOW), null);
+    assert.equal(
+      computeDaysUntilExpiration(input({ periodEndsAt: endOfDay("2026-11-21") }), NOW),
+      null,
+    );
+  });
+
+  it("cancel_scheduled: dentro de la ventana cuenta días; vencido → null", () => {
+    assert.equal(
+      computeDaysUntilExpiration(
+        input({ status: "cancel_scheduled", periodEndsAt: endOfDay("2026-11-26") }),
+        NOW,
+      ),
+      3,
+    );
+    assert.equal(
+      computeDaysUntilExpiration(
+        input({ status: "cancel_scheduled", periodEndsAt: endOfDay("2026-11-21") }),
+        NOW,
+      ),
+      null,
+    );
+  });
+
+  it("past_due y canceled → null aunque haya fecha de corte", () => {
+    for (const status of ["past_due", "canceled"]) {
+      assert.equal(
+        computeDaysUntilExpiration(input({ status, periodEndsAt: endOfDay("2026-11-24") }), NOW),
+        null,
+      );
+    }
+  });
+});
+
+describe("getSubscription → daysUntilExpiration", () => {
+  afterEach(() => mock.restoreAll());
+  const NOW = new Date("2026-11-22T18:00:00Z");
+  const NO_BILLING = { spei: null, stripePaymentLink: null, whatsappSupportNumber: null };
+
+  const load = async (agency: Record<string, unknown>) => {
+    mock.method(db.query.agencies, "findFirst", async () => ({
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa7492",
+      name: "Bruji Tours",
+      subscriptionStatus: "trialing",
+      trialEndsAt: null,
+      createdAt: "2026-11-01 10:00:00+00",
+      subscriptionPeriodEndsAt: null,
+      subscriptionCanceledAt: null,
+      subscriptionCancellationReason: null,
+      subscriptionCancellationComment: null,
+      ...agency,
+    }));
+    mock.method(AgencySubscriptionService, "countActiveTours", async () => 0);
+    mock.method(AgencySubscriptionService, "countTravelers", async () => 0);
+    const result = await AgencySubscriptionService.getSubscription(AGENCY_A, NOW, NO_BILLING);
+    assert.ok(result);
+    return result;
+  };
+
+  it("trialing: igual a trialDaysRemaining (5, 1, 0) y null con la prueba vencida", async () => {
+    for (const [trialEndsAt, expected] of [
+      ["2026-11-27T23:59:59.000Z", 5],
+      ["2026-11-23T23:59:59.000Z", 1],
+      ["2026-11-22T23:00:00.000Z", 0],
+    ] as const) {
+      const result = await load({ trialEndsAt });
+      assert.equal(result.isReadOnly, false);
+      assert.equal(result.daysUntilExpiration, expected);
+      assert.equal(result.daysUntilExpiration, result.trialDaysRemaining);
+      mock.restoreAll();
+    }
+
+    const expired = await load({ trialEndsAt: "2026-11-20T00:00:00.000Z" });
+    assert.equal(expired.isReadOnly, true);
+    assert.equal(expired.daysUntilExpiration, null);
+  });
+
+  it("active: días hasta la fecha registrada; sin fecha → null aunque currentPeriodEndsAt sea fin de mes", async () => {
+    const five = await load({
+      subscriptionStatus: "active",
+      subscriptionPeriodEndsAt: "2026-11-28T05:59:59.999Z",
+    });
+    assert.equal(five.daysUntilExpiration, 5);
+    mock.restoreAll();
+
+    const today = await load({
+      subscriptionStatus: "active",
+      subscriptionPeriodEndsAt: "2026-11-23T05:59:59.999Z",
+    });
+    assert.equal(today.daysUntilExpiration, 0);
+    mock.restoreAll();
+
+    const expired = await load({
+      subscriptionStatus: "active",
+      subscriptionPeriodEndsAt: "2026-11-20T05:59:59.999Z",
+    });
+    assert.equal(expired.isReadOnly, false);
+    assert.equal(expired.daysUntilExpiration, null);
+    mock.restoreAll();
+
+    const noDate = await load({ subscriptionStatus: "active", subscriptionPeriodEndsAt: null });
+    assert.equal(noDate.isReadOnly, false);
+    assert.equal(noDate.currentPeriodEndsAt, "2026-12-01T05:59:59.999Z"); // fin de mes: solo respaldo
+    assert.equal(noDate.daysUntilExpiration, null);
+  });
+
+  it("cancel_scheduled: dentro de la ventana cuenta días; vencido (solo lectura) → null", async () => {
+    const within = await load({
+      subscriptionStatus: "cancel_scheduled",
+      subscriptionPeriodEndsAt: "2026-11-25T05:59:59.999Z",
+    });
+    assert.equal(within.isReadOnly, false);
+    assert.equal(within.daysUntilExpiration, 2);
+    mock.restoreAll();
+
+    const expired = await load({
+      subscriptionStatus: "cancel_scheduled",
+      subscriptionPeriodEndsAt: "2026-11-20T05:59:59.999Z",
+    });
+    assert.equal(expired.isReadOnly, true);
+    assert.equal(expired.daysUntilExpiration, null);
+  });
+
+  it("past_due y canceled (solo lectura) → null", async () => {
+    for (const subscriptionStatus of ["past_due", "canceled"]) {
+      const result = await load({
+        subscriptionStatus,
+        subscriptionPeriodEndsAt: "2026-11-25T05:59:59.999Z",
+      });
+      assert.equal(result.isReadOnly, true);
+      assert.equal(result.daysUntilExpiration, null);
+      mock.restoreAll();
     }
   });
 });
