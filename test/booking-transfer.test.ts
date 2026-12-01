@@ -59,18 +59,27 @@ const companionSlot = {
 
 interface FakeOptions {
   slot: typeof titularSlot | typeof companionSlot;
-  existingTraveler?: { id: string };
+  existingTraveler?: {
+    id: string;
+    fullName?: string | null;
+    email?: string | null;
+    whatsappCountry?: string | null;
+  };
   alreadyInTour?: unknown;
 }
 
 function fakeTransaction(opts: FakeOptions) {
   const updates: { table: string; set: Record<string, unknown> }[] = [];
   const inserts: { table: string; values: Record<string, unknown> }[] = [];
+  const calls: string[] = [];
 
   const tx = {
     // Candado de la reserva (`lockBookingForUpdate`): la reserva existe; la pertenencia la confirma
     // después la lectura filtrada por agencia.
-    select: () => chain([{ id: BOOKING_ID }]),
+    select: () => {
+      calls.push("lock");
+      return chain([{ id: BOOKING_ID }]);
+    },
     insert: (table: Table) => ({
       values: (values: Record<string, unknown>) => {
         inserts.push({ table: getTableName(table), values });
@@ -86,6 +95,7 @@ function fakeTransaction(opts: FakeOptions) {
     query: {
       bookings: {
         findFirst: async ({ where }: { where?: SQL }) => {
+          calls.push("read-booking");
           // La primera lectura filtra por agencia; la relectura final solo por id.
           try {
             return rowMatches(where, booking) ? booking : undefined;
@@ -110,7 +120,7 @@ function fakeTransaction(opts: FakeOptions) {
   };
 
   mock.method(db, "transaction", (async (fn: (t: unknown) => unknown) => fn(tx)) as never);
-  return { updates, inserts };
+  return { updates, inserts, calls };
 }
 
 describe("PATCH /api/bookings/:bookingId/transfer", () => {
@@ -275,6 +285,61 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     assert.equal((await transfer(withoutEmail)).statusCode, 200);
     fakeTransaction({ slot: titularSlot });
     assert.equal((await transfer({ ...titularPayload, email: "" })).statusCode, 200);
+  });
+
+  it("destino existente (otra persona) con nombre y correo: se conservan", async () => {
+    const { updates } = fakeTransaction({
+      slot: titularSlot,
+      existingTraveler: {
+        id: "otro-viajero",
+        fullName: "Nombre Guardado",
+        email: "guardado@correo.mx",
+      },
+    });
+
+    const res = await transfer(titularPayload);
+
+    assert.equal(res.statusCode, 200);
+    const set = updates.find((u) => u.table === "travelers")!.set;
+    assert.ok(!("fullName" in set));
+    assert.ok(!("email" in set));
+  });
+
+  it("destino existente con campos vacíos o correo N/A: solo se rellenan los vacíos", async () => {
+    const vacio = fakeTransaction({
+      slot: titularSlot,
+      existingTraveler: { id: "otro-viajero", fullName: "Nombre Guardado", email: "N/A" },
+    });
+    assert.equal((await transfer(titularPayload)).statusCode, 200);
+    const set = vacio.updates.find((u) => u.table === "travelers")!.set;
+    assert.ok(!("fullName" in set));
+    assert.equal(set.email, "nuevo@correo.mx");
+
+    mock.restoreAll();
+    const sinNombre = fakeTransaction({
+      slot: titularSlot,
+      existingTraveler: { id: "otro-viajero", fullName: "  ", email: "guardado@correo.mx" },
+    });
+    assert.equal((await transfer(titularPayload)).statusCode, 200);
+    const set2 = sinNombre.updates.find((u) => u.table === "travelers")!.set;
+    assert.equal(set2.fullName, "Nuevo Titular");
+    assert.ok(!("email" in set2));
+  });
+
+  it("destino nuevo: se crea con los datos enviados", async () => {
+    const { inserts } = fakeTransaction({ slot: titularSlot });
+    assert.equal((await transfer(titularPayload)).statusCode, 200);
+    const values = inserts.find((i) => i.table === "travelers")!.values;
+    assert.equal(values.fullName, "Nuevo Titular");
+    assert.equal(values.email, "nuevo@correo.mx");
+  });
+
+  it("bloquea la reserva antes de leerla o mutarla", async () => {
+    const { calls, updates } = fakeTransaction({ slot: titularSlot });
+    assert.equal((await transfer(titularPayload)).statusCode, 200);
+    assert.equal(calls[0], "lock");
+    assert.ok(calls.indexOf("lock") < calls.indexOf("read-booking"));
+    assert.ok(updates.length > 0);
   });
 
   it("una reserva de otra agencia → 404", async () => {

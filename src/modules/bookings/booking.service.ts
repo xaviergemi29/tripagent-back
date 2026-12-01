@@ -973,6 +973,7 @@ export class BookingService {
    * El lugar se conserva: asiento, precio, abonos y saldo no cambian. Solo se re-vincula la fila de
    * `booking_passengers` (y `bookings.travelerId` si es el titular) a otro viajero del CRM:
    * - WhatsApp → find-or-create por (agencia, WhatsApp); menor sin WhatsApp → viajero nuevo.
+   *   Un viajero existente distinto del actual solo completa sus campos vacíos (nombre y correo).
    * - El viajero original NO se modifica: su historial y sus notas médicas nunca pasan al nuevo.
    * - Titular con WhatsApp distinto → hereda el saldo y se regenera `magic_tokens.token`
    *   (el enlace anterior deja de funcionar).
@@ -1035,13 +1036,22 @@ export class BookingService {
 
       let targetTravelerId: string;
       if (existingTraveler) {
-        // Datos capturados por el operador; la emergencia solo se toca si llega en el acordeón.
+        // Otra persona ya registrada en el CRM: solo se completan sus campos vacíos (regla 3, como
+        // el registro público); nunca se sobrescribe su nombre ni su correo. Si es el mismo viajero
+        // del lugar, es una corrección de datos y manda lo capturado (regla 14).
+        const isSamePerson = existingTraveler.id === slot.travelerId;
+        const identityPatch = isSamePerson
+          ? {
+              fullName: data.fullName,
+              // Correo opcional: vacío no borra el que ya tenía el viajero (regla 3).
+              ...(email && { email }),
+            }
+          : fillEmptyTravelerFields(existingTraveler, { fullName: data.fullName, email });
+        // La emergencia solo se toca si llega en el acordeón.
         await tx
           .update(travelers)
           .set({
-            fullName: data.fullName,
-            // Correo opcional: vacío no borra el que ya tenía el viajero (como el registro, regla 3).
-            ...(email && { email }),
+            ...identityPatch,
             ...confirmLegacyPhone(existingTraveler, {
               whatsappPhone: whatsapp,
               whatsappCountry: data.whatsappCountry,
