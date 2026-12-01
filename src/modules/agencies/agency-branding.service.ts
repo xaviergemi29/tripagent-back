@@ -57,7 +57,7 @@ export class AgencyBrandingService {
   }
 
   /** Upsert parcial de los colores: solo escribe los campos enviados. */
-  static async updateColors(agencyId: string, body: UpdateBrandingBody) {
+  static async updateColors(agencyId: string, userId: string, body: UpdateBrandingBody) {
     const now = new Date().toISOString();
     const changes = {
       ...(body.primaryColor !== undefined ? { primaryColor: body.primaryColor } : {}),
@@ -65,13 +65,20 @@ export class AgencyBrandingService {
       ...(body.accentColor !== undefined ? { accentColor: body.accentColor } : {}),
     };
 
-    await db
-      .insert(agencyBranding)
-      .values({ agencyId, ...changes })
-      .onConflictDoUpdate({
-        target: agencyBranding.agencyId,
-        set: { ...changes, updatedAt: now },
-      });
+    await db.transaction(async (tx) => {
+      await tx
+        .insert(agencyBranding)
+        .values({ agencyId, ...changes })
+        .onConflictDoUpdate({
+          target: agencyBranding.agencyId,
+          set: { ...changes, updatedAt: now },
+        });
+      // Auditoría: último operador que tocó la identidad visual de la agencia.
+      await tx
+        .update(agencies)
+        .set({ updatedByUserId: userId, updatedAt: now })
+        .where(eq(agencies.id, agencyId));
+    });
 
     return AgencyBrandingService.getBranding(agencyId);
   }
@@ -80,7 +87,7 @@ export class AgencyBrandingService {
    * Reemplaza (o quita, con `null`) la ruta del logotipo y devuelve la anterior, para que la
    * ruta borre el archivo viejo solo después de que la base quedó actualizada.
    */
-  static async setLogoPath(agencyId: string, logoPath: string | null) {
+  static async setLogoPath(agencyId: string, logoPath: string | null, userId: string) {
     return db.transaction(async (tx) => {
       const [current] = await tx
         .select({ logoPath: agencies.logoPath })
@@ -91,7 +98,7 @@ export class AgencyBrandingService {
 
       await tx
         .update(agencies)
-        .set({ logoPath, updatedAt: new Date().toISOString() })
+        .set({ logoPath, updatedByUserId: userId, updatedAt: new Date().toISOString() })
         .where(eq(agencies.id, agencyId));
 
       return { previousLogoPath: current.logoPath ?? null };

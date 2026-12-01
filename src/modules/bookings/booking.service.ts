@@ -42,6 +42,7 @@ import {
 import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
 import { BookingLedgerService } from "./booking-ledger.service.js";
+import { LodgingService } from "../lodging/lodging.service.js";
 import {
   confirmLegacyPhone,
   fillEmptyTravelerFields,
@@ -759,7 +760,7 @@ export class BookingService {
         currency: booking.tour.currency,
       });
 
-      await BookingService.markBookingCancelled(tx, bookingId);
+      await BookingService.markBookingCancelled(tx, bookingId, agencyId, userId);
       const { charge, refund } = await BookingLedgerService.writeResolution(tx, {
         agencyId,
         bookingId,
@@ -786,16 +787,34 @@ export class BookingService {
     });
   }
 
-  /** Reserva y todos sus pasajeros a CANCELLED, sin asiento (sus lugares salen de la ecuación). */
-  private static async markBookingCancelled(tx: DbTransaction, bookingId: string): Promise<void> {
+  /**
+   * Reserva y todos sus pasajeros a CANCELLED, sin asiento y sin cama de hospedaje (sus lugares
+   * salen de la ecuación). Deja constancia de quién y cuándo cancela (`cancelledAt` /
+   * `cancelledByUserId`).
+   */
+  private static async markBookingCancelled(
+    tx: DbTransaction,
+    bookingId: string,
+    agencyId: string,
+    userId: string,
+  ): Promise<void> {
     const now = new Date().toISOString();
+    const passengers = await tx
+      .select({ id: bookingPassengers.id })
+      .from(bookingPassengers)
+      .where(eq(bookingPassengers.bookingId, bookingId));
+    await LodgingService.releaseAssignmentsForPassengers(
+      tx,
+      agencyId,
+      passengers.map((passenger) => passenger.id),
+    );
     await tx
       .update(bookingPassengers)
       .set({ status: "CANCELLED", seatLabel: null, updatedAt: now })
       .where(eq(bookingPassengers.bookingId, bookingId));
     await tx
       .update(bookings)
-      .set({ status: "CANCELLED", updatedAt: now })
+      .set({ status: "CANCELLED", cancelledAt: now, cancelledByUserId: userId, updatedAt: now })
       .where(eq(bookings.id, bookingId));
   }
 
@@ -803,8 +822,13 @@ export class BookingService {
    * Cancela una reserva por cancelación del tour (la agencia cancela, regla 18): sin cargos; todo lo
    * abonado queda como saldo a favor que se devuelve después. Devuelve el libro final.
    */
-  static async applyFullCancellation(tx: DbTransaction, bookingId: string) {
-    await BookingService.markBookingCancelled(tx, bookingId);
+  static async applyFullCancellation(
+    tx: DbTransaction,
+    bookingId: string,
+    agencyId: string,
+    userId: string,
+  ) {
+    await BookingService.markBookingCancelled(tx, bookingId, agencyId, userId);
     return BookingLedgerService.recalculate(tx, bookingId);
   }
 
@@ -977,9 +1001,15 @@ export class BookingService {
    * - El viajero original NO se modifica: su historial y sus notas médicas nunca pasan al nuevo.
    * - Titular con WhatsApp distinto → hereda el saldo y se regenera `magic_tokens.token`
    *   (el enlace anterior deja de funcionar).
+   * La cama de hospedaje se conserva (RB-RES-007). Registra viajero anterior, fecha y operador.
    * No cambia dinero, cupo ni tamaño de grupo, así que no requiere `syncStatus`.
    */
-  static async transferPassenger(bookingId: string, data: TransferPassengerBody, agencyId: string) {
+  static async transferPassenger(
+    bookingId: string,
+    data: TransferPassengerBody,
+    agencyId: string,
+    userId: string,
+  ) {
     return db.transaction(async (tx) => {
       // Candado de la reserva, como toda mutación de grupo (también valida la pertenencia → 404).
       await lockBookingForUpdate(tx, bookingId, agencyId);
@@ -1130,6 +1160,12 @@ export class BookingService {
           travelerId: targetTravelerId,
           passengerType: data.isMinor ? "CHILD" : "ADULT",
           boardingPoint,
+          // Constancia de la transferencia solo si cambió de persona (si no, es corregir datos).
+          ...(isNewPerson && {
+            previousTravelerId: slot.travelerId,
+            transferredAt: now,
+            transferredByUserId: userId,
+          }),
           updatedAt: now,
         })
         .where(eq(bookingPassengers.id, slot.id));

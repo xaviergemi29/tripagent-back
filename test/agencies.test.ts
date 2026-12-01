@@ -123,7 +123,7 @@ describe("PATCH /api/agencies/policies (políticas generales de la agencia)", ()
     const update = mock.method(
       Agency,
       "updatePolicies",
-      async (_id: string, policies: string | null) => ({
+      async (_id: string, policies: string | null, _userId: string) => ({
         policies,
       }),
     );
@@ -135,6 +135,7 @@ describe("PATCH /api/agencies/policies (políticas generales de la agencia)", ()
     assert.deepEqual(update.mock.calls[0]?.arguments, [
       AGENCY_A,
       "Cancelación sin costo hasta 7 días antes.\nNo se reembolsa el anticipo.",
+      USER_A,
     ]);
     assert.match(res.json().data.policies, /^Cancelación/);
   });

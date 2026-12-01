@@ -26,12 +26,14 @@ export interface FakeStore {
   magicTokens: Row[];
   payments: Row[];
   bookingCharges: Row[];
+  /** Camas de hospedaje: la baja y la cancelación las liberan (OBS-046). */
+  tourHotelRoomAssignments: Row[];
 }
 
 /** Escrituras intentadas (también las de transacciones revertidas). */
 export interface WriteLog {
   table: keyof FakeStore;
-  op: "insert" | "update";
+  op: "insert" | "update" | "delete";
   values: Row;
 }
 
@@ -42,6 +44,7 @@ const TABLES: Record<string, keyof FakeStore> = {
   magic_tokens: "magicTokens",
   payments: "payments",
   booking_charges: "bookingCharges",
+  tour_hotel_room_assignments: "tourHotelRoomAssignments",
 };
 
 const dialect = new PgDialect();
@@ -76,9 +79,9 @@ function thenable<T>(value: T): PromiseLike<T> & { for: () => PromiseLike<T> } {
 const clone = <T>(value: T): T => structuredClone(value);
 
 export function createFakeLedgerDb(
-  initial: Omit<FakeStore, "bookingCharges"> & Partial<FakeStore>,
+  initial: Omit<FakeStore, "bookingCharges" | "tourHotelRoomAssignments"> & Partial<FakeStore>,
 ) {
-  let store: FakeStore = clone({ bookingCharges: [], ...initial });
+  let store: FakeStore = clone({ bookingCharges: [], tourHotelRoomAssignments: [], ...initial });
   const writes: WriteLog[] = [];
 
   /** Relaciones `with` que leen estos flujos (reserva → tour y token; tour → vehículo). */
@@ -157,6 +160,17 @@ export function createFakeLedgerDb(
           return thenable(undefined);
         },
       }),
+    }),
+    delete: (table: unknown) => ({
+      where: (where?: SQL) => {
+        const key = tableKey(table);
+        const deleted = store[key].filter((row) => rowMatches(where, row));
+        for (const row of deleted) writes.push({ table: key, op: "delete", values: { ...row } });
+        store[key] = store[key].filter((row) => !deleted.includes(row));
+        return Object.assign(thenable(undefined), {
+          returning: async () => clone(deleted).map(({ id }) => ({ id })),
+        });
+      },
     }),
     insert: (table: unknown) => ({
       values: (values: Row) => ({

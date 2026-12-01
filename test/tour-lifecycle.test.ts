@@ -927,6 +927,7 @@ describe("Ciclo de vida del tour", () => {
         },
         // Candado de la reserva (lockBookingForUpdate).
         select: () => chain([{ id: BOOKING_ID }]),
+        delete: () => chain([]),
         insert: () => ({
           values: (values: Record<string, unknown>) => ({
             returning: async () => [{ id: "charge-1", ...values }],
@@ -946,6 +947,10 @@ describe("Ciclo de vida del tour", () => {
       assert.equal(res.statusCode, 200);
       assert.equal(payloads[0]?.status, "CANCELLED");
       assert.equal(payloads[0]?.seatLabel, null);
+      // Auditoría: quién y cuándo canceló la reserva.
+      const cancelled = payloads.find((p) => p.status === "CANCELLED" && "cancelledAt" in p);
+      assert.equal(cancelled?.cancelledByUserId, USER_A);
+      assert.equal(typeof cancelled?.cancelledAt, "string");
     });
   });
 });

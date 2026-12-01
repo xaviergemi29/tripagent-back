@@ -1035,6 +1035,26 @@ describe("Hospedaje del tour: /api/lodging", () => {
       );
       assert.deepEqual(housed, [P_SOLO]);
       assert.equal(lodging.totalCapacity, 2 + 2 + 2);
+
+      // Bitácora (OBS-047): un registro con la foto de lo borrado y quién lo hizo.
+      assert.equal(fake.tables.lodging_deletion_logs.length, 1);
+      const log = fake.tables.lodging_deletion_logs[0]!;
+      assert.equal(log.action, "DELETE_ROOM");
+      assert.equal(log.agencyId, AGENCY_A);
+      assert.equal(log.tourId, TOUR_ID);
+      assert.equal(log.hotelId, HOTEL_2);
+      assert.equal(log.roomId, ROOM_TRIPLE_H2);
+      assert.equal(log.deletedByUserId, USER_A);
+      assert.deepEqual(log.summary, {
+        hotelName: "Hotel Mar",
+        roomNumber: null,
+        roomPosition: 1,
+        roomType: "TRIPLE",
+        matrimonialBeds: 1,
+        singleBeds: 1,
+        capacity: 3,
+        releasedPassengers: 2,
+      });
     });
 
     it("la siguiente habitación nueva sigue desde la mayor posición", async () => {
@@ -1118,6 +1138,30 @@ describe("Hospedaje del tour: /api/lodging", () => {
         [1, 2, 4, null],
       );
       assert.equal(typeof stored.updatedAt, "string");
+
+      // Bitácora (OBS-047) en la misma transacción del borrado de la cama.
+      assert.equal(fake.tables.lodging_deletion_logs.length, 1);
+      const log = fake.tables.lodging_deletion_logs[0]!;
+      assert.equal(log.action, "DELETE_BED");
+      assert.equal(log.hotelId, HOTEL_2);
+      assert.equal(log.roomId, SIX);
+      assert.equal(log.deletedByUserId, USER_A);
+      assert.deepEqual(log.summary, {
+        hotelName: "Hotel Mar",
+        roomNumber: null,
+        roomPosition: 3,
+        roomType: null,
+        bedKind: "MATRIMONIAL",
+        bedSlots: [1, 2],
+        releasedPassengers: 2,
+      });
+    });
+
+    it("cama rechazada (última cama, 409) no deja registro en la bitácora", async () => {
+      const fake = createFakeLodgingDb(baseTables());
+      const res = await deleteBed(ROOM_MAT, 1); // matrimonial única: la habitación se quedaría sin camas
+      assert.equal(res.statusCode, 409);
+      assert.equal(fake.tables.lodging_deletion_logs.length, 0);
     });
 
     it("segunda cama matrimonial: los lugares anteriores no se mueven", async () => {
@@ -1453,6 +1497,27 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const lodging = (await getLodging()).json().data;
       assert.equal(lodging.hotels.length, 1);
       assert.equal(lodging.passengers.length, 3);
+
+      // Bitácora (OBS-047): sin FK al hotel borrado, con el nombre y los conteos.
+      assert.equal(fake.tables.lodging_deletion_logs.length, 1);
+      const log = fake.tables.lodging_deletion_logs[0]!;
+      assert.equal(log.action, "DELETE_HOTEL");
+      assert.equal(log.hotelId, HOTEL_1);
+      assert.equal(log.roomId, null);
+      assert.equal(log.tourId, TOUR_ID);
+      assert.equal(log.deletedByUserId, USER_A);
+      assert.deepEqual(log.summary, {
+        hotelName: "Hotel Real",
+        deletedRoomsCount: 3,
+        releasedPassengersCount: 2,
+      });
+    });
+
+    it("hotel ajeno o inexistente (404): no deja registro en la bitácora", async () => {
+      const fake = createFakeLodgingDb(baseTables());
+      const res = await deleteHotel(HOTEL_1, AGENCY_B);
+      assert.equal(res.statusCode, 404);
+      assert.equal(fake.tables.lodging_deletion_logs.length, 0);
     });
 
     it("DELETE de un hotel sin camas ni habitaciones responde ceros", async () => {

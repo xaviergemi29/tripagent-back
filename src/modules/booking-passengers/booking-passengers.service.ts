@@ -1,6 +1,7 @@
 import { eq, and, sql } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { BookingLedgerService } from "../bookings/booking-ledger.service.js";
+import { LodgingService } from "../lodging/lodging.service.js";
 import { lockBookingForUpdate } from "../bookings/booking-lock.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
 import { ConflictError, NotFoundError } from "../../shared/errors/domain-errors.js";
@@ -86,10 +87,19 @@ export class BookingPassengerService {
         currency: booking.tour.currency,
       });
 
+      const now = new Date().toISOString();
       await tx
         .update(bookingPassengers)
-        .set({ status: "CANCELLED", seatLabel: null, updatedAt: new Date().toISOString() })
+        .set({
+          status: "CANCELLED",
+          seatLabel: null,
+          cancelledAt: now,
+          cancelledByUserId: userId,
+          updatedAt: now,
+        })
         .where(eq(bookingPassengers.id, targetPassenger.id));
+      // Sin lugar en el tour, tampoco conserva cama de hospedaje (OBS-046).
+      await LodgingService.releaseAssignmentsForPassengers(tx, agencyId, [targetPassenger.id]);
       await tx
         .update(magicTokens)
         .set({ numberPassengers: sql`${magicTokens.numberPassengers} - 1` })

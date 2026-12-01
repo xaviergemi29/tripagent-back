@@ -4,6 +4,7 @@ import { db, type DbExecutor, type DbTransaction } from "../../db/index.js";
 import {
   bookingPassengers,
   bookings,
+  lodgingDeletionLogs,
   tourHotelRoomAssignments,
   tourHotelRooms,
   tourHotels,
@@ -12,6 +13,7 @@ import {
 } from "../../db/schema.js";
 import {
   LODGING_ROOM_STATUS,
+  type LodgingDeletionAction,
   type LodgingRoomStatus,
   type LodgingRoomType,
 } from "../../shared/constants/domain.constants.js";
@@ -302,11 +304,74 @@ async function loadRoomView(
   return toRoomView(room, slots);
 }
 
+/** Nombre del hotel para la bitácora de borrados (nulo si ya no existe). */
+async function findHotelName(
+  tx: DbTransaction,
+  hotelId: string,
+  agencyId: string,
+): Promise<string | null> {
+  const [hotel] = await tx
+    .select({ name: tourHotels.name })
+    .from(tourHotels)
+    .where(and(eq(tourHotels.id, hotelId), eq(tourHotels.agencyId, agencyId)));
+  return hotel?.name ?? null;
+}
+
+/**
+ * Registra un borrado físico del hospedaje en la bitácora de solo inserción (OBS-047), dentro de la
+ * misma transacción que el borrado: si este se revierte, el registro también.
+ */
+async function insertDeletionLog(
+  tx: DbTransaction,
+  log: {
+    agencyId: string;
+    tourId: string;
+    hotelId: string;
+    roomId: string | null;
+    action: LodgingDeletionAction;
+    summary: Record<string, unknown>;
+    userId: string;
+  },
+): Promise<void> {
+  await tx.insert(lodgingDeletionLogs).values({
+    agencyId: log.agencyId,
+    tourId: log.tourId,
+    hotelId: log.hotelId,
+    roomId: log.roomId,
+    action: log.action,
+    summary: log.summary,
+    deletedByUserId: log.userId,
+  });
+}
+
 /**
  * Hospedaje del tour (regla 27): hoteles, habitaciones por camas y rooming list (qué pasajero
  * ocupa cada cama).
  */
 export class LodgingService {
+  /**
+   * Libera las camas de los pasajeros que salen del tour (baja de acompañante, cancelación de la
+   * reserva o del tour; OBS-046). Se ejecuta dentro de la transacción del flujo que los saca. No se
+   * usa en la transferencia: el lugar conserva su cama (RB-RES-007). Devuelve cuántas camas liberó.
+   */
+  static async releaseAssignmentsForPassengers(
+    tx: DbTransaction,
+    agencyId: string,
+    passengerIds: readonly string[],
+  ): Promise<number> {
+    if (passengerIds.length === 0) return 0;
+    const released = await tx
+      .delete(tourHotelRoomAssignments)
+      .where(
+        and(
+          eq(tourHotelRoomAssignments.agencyId, agencyId),
+          inArray(tourHotelRoomAssignments.bookingPassengerId, [...passengerIds]),
+        ),
+      )
+      .returning({ id: tourHotelRoomAssignments.id });
+    return released.length;
+  }
+
   /**
    * Hoteles del tour (por fecha de alta) con sus habitaciones (por posición) y camas vigentes,
    * pasajeros vigentes del tour y totales. Consultas acotadas, sin N+1.
@@ -536,6 +601,7 @@ export class LodgingService {
     tourId: string,
     hotelId: string,
     agencyId: string,
+    userId: string,
   ): Promise<{
     deletedHotelId: string;
     deletedRoomsCount: number;
@@ -544,7 +610,7 @@ export class LodgingService {
     return db.transaction(async (tx) => {
       await lockLodgingTour(tx, tourId, agencyId);
       const [hotel] = await tx
-        .select({ id: tourHotels.id })
+        .select({ id: tourHotels.id, name: tourHotels.name })
         .from(tourHotels)
         .where(
           and(
@@ -567,11 +633,23 @@ export class LodgingService {
         .delete(tourHotels)
         .where(and(eq(tourHotels.id, hotel.id), eq(tourHotels.agencyId, agencyId)));
 
-      return {
-        deletedHotelId: hotel.id,
-        deletedRoomsCount: rooms.length,
-        releasedPassengersCount: new Set(activeSlots.map((slot) => slot.bookingPassengerId)).size,
-      };
+      const releasedPassengersCount = new Set(activeSlots.map((slot) => slot.bookingPassengerId))
+        .size;
+      await insertDeletionLog(tx, {
+        agencyId,
+        tourId,
+        hotelId: hotel.id,
+        roomId: null,
+        action: "DELETE_HOTEL",
+        summary: {
+          hotelName: hotel.name,
+          deletedRoomsCount: rooms.length,
+          releasedPassengersCount,
+        },
+        userId,
+      });
+
+      return { deletedHotelId: hotel.id, deletedRoomsCount: rooms.length, releasedPassengersCount };
     });
   }
 
@@ -745,6 +823,7 @@ export class LodgingService {
     tourId: string,
     roomId: string,
     agencyId: string,
+    userId: string,
   ): Promise<{ deletedRoomId: string; releasedPassengers: number }> {
     return db.transaction(async (tx) => {
       await lockLodgingTour(tx, tourId, agencyId);
@@ -759,6 +838,25 @@ export class LodgingService {
       await tx
         .delete(tourHotelRooms)
         .where(and(eq(tourHotelRooms.id, room.id), eq(tourHotelRooms.agencyId, agencyId)));
+
+      await insertDeletionLog(tx, {
+        agencyId,
+        tourId,
+        hotelId: room.hotelId,
+        roomId: room.id,
+        action: "DELETE_ROOM",
+        summary: {
+          hotelName: await findHotelName(tx, room.hotelId, agencyId),
+          roomNumber: room.roomNumber,
+          roomPosition: room.position,
+          roomType: room.roomType,
+          matrimonialBeds: room.matrimonialBeds,
+          singleBeds: room.singleBeds,
+          capacity: room.capacity,
+          releasedPassengers: activeSlots.length,
+        },
+        userId,
+      });
 
       return { deletedRoomId: room.id, releasedPassengers: activeSlots.length };
     });
@@ -776,6 +874,7 @@ export class LodgingService {
     roomId: string,
     slotIndex: number,
     agencyId: string,
+    userId: string,
   ): Promise<{ room: LodgingRoom; releasedPassenger: boolean; releasedPassengers: number }> {
     return db.transaction(async (tx) => {
       await lockLodgingTour(tx, tourId, agencyId);
@@ -834,6 +933,24 @@ export class LodgingService {
         .update(tourHotelRooms)
         .set({ ...changes, updatedAt: new Date().toISOString() })
         .where(and(eq(tourHotelRooms.id, room.id), eq(tourHotelRooms.agencyId, agencyId)));
+
+      await insertDeletionLog(tx, {
+        agencyId,
+        tourId,
+        hotelId: room.hotelId,
+        roomId: room.id,
+        action: "DELETE_BED",
+        summary: {
+          hotelName: await findHotelName(tx, room.hotelId, agencyId),
+          roomNumber: room.roomNumber,
+          roomPosition: room.position,
+          roomType: room.roomType,
+          bedKind: bed.kind,
+          bedSlots: bed.slots,
+          releasedPassengers,
+        },
+        userId,
+      });
 
       return {
         room: await loadRoomView(tx, { ...room, ...changes }, tourId, agencyId),

@@ -17,7 +17,11 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type { LayoutMap } from "../shared/utils/vehicle-layout.util.js";
-import { LODGING_ROOM_STATUSES, LODGING_ROOM_TYPES } from "../shared/constants/domain.constants.js";
+import {
+  LODGING_DELETION_ACTIONS,
+  LODGING_ROOM_STATUSES,
+  LODGING_ROOM_TYPES,
+} from "../shared/constants/domain.constants.js";
 
 export const CURRENCIES = pgEnum("currency", ["MXN", "USD"]);
 export const DESTINATION_TYPE = pgEnum("destination_type", ["NATIONAL", "INTERNATIONAL"]);
@@ -82,6 +86,8 @@ export const AGENCY_ROLES = pgEnum("agency_roles", ["ADMIN", "SALES", "GUIDE"]);
 export const LODGING_ROOM_TYPE = pgEnum("lodging_room_type", LODGING_ROOM_TYPES);
 // Estado de la habitación con el hotel (regla 27): consultada o confirmada.
 export const LODGING_ROOM_STATUS = pgEnum("lodging_room_status", LODGING_ROOM_STATUSES);
+// Acción de la bitácora de borrados del hospedaje (OBS-047).
+export const LODGING_DELETION_ACTION = pgEnum("lodging_deletion_action", LODGING_DELETION_ACTIONS);
 
 export type CustomFields = Record<string, unknown>;
 
@@ -129,6 +135,11 @@ export const agencies = pgTable("agencies", {
   // Timestamps y Soft Delete
   createdAt: timestamp("created_at", { mode: "string", withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { mode: "string", withTimezone: true }).defaultNow().notNull(),
+  // Último operador que cambió el perfil, las políticas, la identidad visual o el logotipo
+  // (auditoría por operador, sección G). Nulo = sin cambios desde un operador autenticado.
+  updatedByUserId: uuid("updated_by_user_id").references((): AnyPgColumn => agencyUsers.id, {
+    onDelete: "set null",
+  }),
   deletedAt: timestamp("deleted_at", { mode: "string", withTimezone: true }), // ✅ Soft Delete
 });
 
@@ -394,6 +405,13 @@ export const bookings = pgTable(
       withTimezone: true,
     }),
 
+    // Auditoría de la cancelación total (cancel-full o cancelación del tour): cuándo y quién. Nulo
+    // en ambos = reserva sin cancelar o cancelada antes de estas columnas.
+    cancelledAt: timestamp("cancelled_at", { mode: "string", withTimezone: true }),
+    cancelledByUserId: uuid("cancelled_by_user_id").references(() => agencyUsers.id, {
+      onDelete: "set null",
+    }),
+
     createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -450,6 +468,19 @@ export const bookingPassengers = pgTable(
     // el operador con sesión, o `null` si fue el coordinador desde el enlace de staff.
     boardedAt: timestamp("boarded_at", { mode: "string", withTimezone: true }),
     boardedByUserId: uuid("boarded_by_user_id").references(() => agencyUsers.id, {
+      onDelete: "set null",
+    }),
+    // Auditoría de la baja del acompañante y de la transferencia del lugar (cuándo y quién).
+    cancelledAt: timestamp("cancelled_at", { mode: "string", withTimezone: true }),
+    cancelledByUserId: uuid("cancelled_by_user_id").references(() => agencyUsers.id, {
+      onDelete: "set null",
+    }),
+    // Última transferencia: viajero anterior del lugar, cuándo y quién (solo si cambió de persona).
+    transferredAt: timestamp("transferred_at", { mode: "string", withTimezone: true }),
+    transferredByUserId: uuid("transferred_by_user_id").references(() => agencyUsers.id, {
+      onDelete: "set null",
+    }),
+    previousTravelerId: uuid("previous_traveler_id").references(() => travelers.id, {
       onDelete: "set null",
     }),
     createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
@@ -825,6 +856,34 @@ export const tourHotelRoomAssignments = pgTable(
     uniqueIndex("idx_room_assignments_hotel_passenger").on(table.hotelId, table.bookingPassengerId),
     index("idx_room_assignments_tour").on(table.tourId),
   ],
+);
+
+/**
+ * Bitácora de solo inserción de los borrados físicos del hospedaje (hotel, habitación, cama;
+ * OBS-047). `tourId`, `hotelId` y `roomId` NO son llaves foráneas: el registro sobrevive al borrado
+ * (y al del tour). `summary` guarda la foto de lo borrado (nombre del hotel, habitación, cama y
+ * pasajeros vigentes liberados), sin datos personales de los pasajeros.
+ */
+export const lodgingDeletionLogs = pgTable(
+  "lodging_deletion_logs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agencyId: uuid("agency_id")
+      .references(() => agencies.id, { onDelete: "cascade" })
+      .notNull(),
+    tourId: uuid("tour_id").notNull(),
+    hotelId: uuid("hotel_id").notNull(),
+    roomId: uuid("room_id"),
+    action: LODGING_DELETION_ACTION("action").notNull(),
+    summary: jsonb("summary").$type<Record<string, unknown>>().notNull(),
+    deletedByUserId: uuid("deleted_by_user_id").references(() => agencyUsers.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [index("idx_lodging_deletion_logs_agency_tour").on(table.agencyId, table.tourId)],
 );
 
 export const paymentsRelations = relations(payments, ({ one, many }) => ({

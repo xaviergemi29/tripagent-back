@@ -26,6 +26,7 @@ export type LodgingTables = Record<
   | "tour_hotels"
   | "tour_hotel_rooms"
   | "tour_hotel_room_assignments"
+  | "lodging_deletion_logs"
   | "bookings"
   | "booking_passengers"
   | "travelers",
@@ -172,6 +173,7 @@ export function createFakeLodgingDb(initial: Partial<LodgingTables> = {}) {
     tour_hotels: [],
     tour_hotel_rooms: [],
     tour_hotel_room_assignments: [],
+    lodging_deletion_logs: [],
     bookings: [],
     booking_passengers: [],
     travelers: [],

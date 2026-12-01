@@ -72,8 +72,14 @@ function fakeTransaction(opts: FakeOptions) {
   const updates: { table: string; set: Record<string, unknown> }[] = [];
   const inserts: { table: string; values: Record<string, unknown> }[] = [];
   const calls: string[] = [];
+  // La transferencia conserva la cama de hospedaje (RB-RES-007): nunca debe borrar asignaciones.
+  const deletes: string[] = [];
 
   const tx = {
+    delete: (table: Table) => {
+      deletes.push(getTableName(table));
+      return chain([]);
+    },
     // Candado de la reserva (`lockBookingForUpdate`): la reserva existe; la pertenencia la confirma
     // después la lectura filtrada por agencia.
     select: () => {
@@ -120,7 +126,7 @@ function fakeTransaction(opts: FakeOptions) {
   };
 
   mock.method(db, "transaction", (async (fn: (t: unknown) => unknown) => fn(tx)) as never);
-  return { updates, inserts, calls };
+  return { updates, inserts, calls, deletes };
 }
 
 describe("PATCH /api/bookings/:bookingId/transfer", () => {
@@ -151,7 +157,7 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
   };
 
   it("titular con WhatsApp nuevo: crea viajero sin datos heredados, cambia dueño y regenera el token", async () => {
-    const { updates, inserts } = fakeTransaction({ slot: titularSlot });
+    const { updates, inserts, deletes } = fakeTransaction({ slot: titularSlot });
 
     const res = await transfer(titularPayload);
 
@@ -171,6 +177,11 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     assert.equal(slotUpdate.travelerId, "traveler-new");
     assert.equal(slotUpdate.boardingPoint, "Xalapa (06:00)");
     assert.ok(!("seatLabel" in slotUpdate)); // el asiento se conserva
+    // Auditoría: viajero anterior, operador y fecha de la transferencia; la cama se conserva.
+    assert.equal(slotUpdate.previousTravelerId, TITULAR_ID);
+    assert.equal(slotUpdate.transferredByUserId, USER_A);
+    assert.equal(typeof slotUpdate.transferredAt, "string");
+    assert.deepEqual(deletes, []);
     assert.equal(updates.find((u) => u.table === "bookings")!.set.travelerId, "traveler-new");
     const token = updates.find((u) => u.table === "magic_tokens")!.set.token as string;
     assert.match(token, /^[0-9a-f]{32}$/);
@@ -193,6 +204,9 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     assert.equal(res.json().data.tokenRegenerated, false);
     assert.ok(!updates.some((u) => u.table === "magic_tokens"));
     assert.ok(!updates.some((u) => u.table === "bookings"));
+    // Corregir datos del mismo viajero no es una transferencia: sin constancia.
+    const correction = updates.find((u) => u.table === "booking_passengers")!.set;
+    assert.ok(!("transferredAt" in correction) && !("previousTravelerId" in correction));
     // Sin acordeón, el contacto de emergencia del mismo viajero no se toca.
     assert.ok(!("emergencyContactName" in updates.find((u) => u.table === "travelers")!.set));
   });
@@ -217,7 +231,7 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
   });
 
   it("acompañante menor sin WhatsApp: viajero nuevo CHILD, hereda el abordaje del titular, sin token", async () => {
-    const { updates, inserts } = fakeTransaction({ slot: companionSlot });
+    const { updates, inserts, deletes } = fakeTransaction({ slot: companionSlot });
 
     const res = await transfer({
       passengerId: COMPANION_ID,
@@ -235,6 +249,11 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     const slotUpdate = updates.find((u) => u.table === "booking_passengers")!.set;
     assert.equal(slotUpdate.passengerType, "CHILD");
     assert.equal(slotUpdate.boardingPoint, "Xalapa (06:00)");
+    // Auditoría de la transferencia del acompañante; la cama de hospedaje no se toca.
+    assert.equal(slotUpdate.previousTravelerId, COMPANION_ID);
+    assert.equal(slotUpdate.transferredByUserId, USER_A);
+    assert.equal(typeof slotUpdate.transferredAt, "string");
+    assert.deepEqual(deletes, []);
     assert.ok(!updates.some((u) => u.table === "magic_tokens" || u.table === "bookings"));
   });
 

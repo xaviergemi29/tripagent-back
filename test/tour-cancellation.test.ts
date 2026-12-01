@@ -1,6 +1,7 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import { getTableName, type Table } from "drizzle-orm";
+import { getTableName, type SQL, type Table } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import { db } from "../src/db/index.js";
 import { getTourTemporalStatus } from "../src/shared/utils/tour-status.util.js";
 import { computeBookingLedger, summarizeRefunds } from "../src/shared/utils/booking-ledger.util.js";
@@ -28,8 +29,19 @@ const BOOKING_ID = "c5c5c5c5-c5c5-4c5c-8c5c-c5c5c5c5c5c5";
 function fakeTransaction(selectResults: unknown[], ledger: Record<string, number> = {}) {
   let call = 0;
   const updates: { table: string; values: Record<string, unknown> }[] = [];
+  // Camas de hospedaje liberadas (OBS-046): tabla y parámetros del WHERE.
+  const deletes: { table: string; params: unknown[] }[] = [];
   const tx = {
     select: () => chain(selectResults[call++] ?? []),
+    delete: (table: Table) => ({
+      where: (where: SQL) => {
+        deletes.push({
+          table: getTableName(table),
+          params: new PgDialect().sqlToQuery(where).params,
+        });
+        return chain([]);
+      },
+    }),
     update: (table: Table) => ({
       set: (values: Record<string, unknown>) => {
         updates.push({ table: getTableName(table), values });
@@ -55,7 +67,7 @@ function fakeTransaction(selectResults: unknown[], ledger: Record<string, number
     },
   };
   mock.method(db, "transaction", (async (fn: (t: unknown) => unknown) => fn(tx)) as never);
-  return { updates };
+  return { updates, deletes };
 }
 
 describe("Regla del estado temporal: CANCELADO = cancelado por la agencia", () => {
@@ -172,6 +184,24 @@ describe("POST /api/tours/:id/cancel (cancelación por la agencia)", () => {
     const passengerUpdates = updates.filter((u) => u.table === "booking_passengers");
     assert.equal(passengerUpdates.length, 3);
     assert.equal(passengerUpdates[0]!.values.seatLabel, null);
+  });
+
+  it("cada reserva guarda quién y cuándo se canceló y libera las camas de hospedaje de sus pasajeros", async () => {
+    const { updates, deletes } = fakeTransaction([
+      [upcomingTour],
+      [{ id: "b1" }],
+      [{ id: "pax-1" }, { id: "pax-2" }], // pasajeros de b1
+    ]);
+
+    const res = await cancel({ reason: "OTHER" });
+
+    assert.equal(res.statusCode, 200);
+    const cancelled = updates.find((u) => u.table === "bookings" && "cancelledAt" in u.values)!;
+    assert.equal(cancelled.values.cancelledByUserId, USER_A);
+    assert.equal(typeof cancelled.values.cancelledAt, "string");
+    assert.equal(deletes.length, 1);
+    assert.equal(deletes[0]!.table, "tour_hotel_room_assignments");
+    assert.deepEqual(deletes[0]!.params, [AGENCY_A, "pax-1", "pax-2"]);
   });
 
   it("tour ya cancelado → 409 sin escribir", async () => {

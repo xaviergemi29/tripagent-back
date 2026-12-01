@@ -56,13 +56,13 @@ const toCamel = (column: string) => column.replace(/_([a-z])/g, (_, c: string) =
 
 /**
  * Simula cómo Postgres evaluaría un `where` de Drizzle formado por condiciones `eq(col, valor)`
- * e `isNull(col)` unidas con `and(...)`, contra una fila con claves camelCase (como Drizzle).
+ * `isNull(col)` e `inArray(col, [...])` unidas con `and(...)`, contra una fila con claves camelCase (como Drizzle).
  * Si el WHERE usa cualquier otro operador lanza un error, para no dar falsos positivos.
  */
 export function rowMatches(where: SQL | undefined, row: Record<string, unknown>): boolean {
   if (!where) return true;
   const { sql, params } = dialect.sqlToQuery(where);
-  const condition = /"\w+"\."(\w+)" (?:= \$(\d+)|is null)/g;
+  const condition = /"\w+"\."(\w+)" (?:= \$(\d+)|is null|in \(((?:\$\d+(?:, )?)+)\))/g;
 
   const leftover = sql
     .replace(condition, "")
@@ -70,8 +70,12 @@ export function rowMatches(where: SQL | undefined, row: Record<string, unknown>)
     .trim();
   if (leftover) throw new Error(`rowMatches no soporta este WHERE: ${sql}`);
 
-  return [...sql.matchAll(condition)].every(([, column, paramIndex]) => {
+  return [...sql.matchAll(condition)].every(([, column, paramIndex, inList]) => {
     const value = row[toCamel(column!)];
+    if (inList) {
+      const options = [...inList.matchAll(/\$(\d+)/g)].map(([, n]) => params[Number(n) - 1]);
+      return options.includes(value);
+    }
     return paramIndex ? value === params[Number(paramIndex) - 1] : value == null;
   });
 }

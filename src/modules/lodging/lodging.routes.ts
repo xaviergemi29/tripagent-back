@@ -76,6 +76,7 @@ export async function lodgingRoutes(app: FastifyInstance) {
         request.params.tourId,
         request.params.hotelId,
         request.user.agencyId,
+        request.user.id,
       );
       return reply.send({ data: result });
     },
@@ -149,6 +150,7 @@ export async function lodgingRoutes(app: FastifyInstance) {
         request.params.tourId,
         request.params.roomId,
         request.user.agencyId,
+        request.user.id,
       );
       return reply.send({ data: result });
     },
@@ -164,6 +166,7 @@ export async function lodgingRoutes(app: FastifyInstance) {
         request.params.roomId,
         request.params.slotIndex,
         request.user.agencyId,
+        request.user.id,
       );
       return reply.send({ data: result });
     },

@@ -93,6 +93,7 @@ function fakeToursFindFirst(opts: {
 const FIELDS_USED_BY_BROCHURE = [
   "id",
   "title",
+  "description",
   "currency",
   "transportModality",
   "price",
@@ -145,6 +146,8 @@ describe("GET /api/tour-brochure/public/tours/:id (folleto público)", () => {
     for (const field of FIELDS_USED_BY_BROCHURE) {
       assert.ok(field in body, `falta el campo ${field}`);
     }
+    // `description` se expone (OBS-016) y vacío → null.
+    assert.equal(body.description, null);
     // El domicilio es público desde el 2026-11-22: lo exige el aviso de privacidad simplificado de
     // la pre-reserva (LFPDPPP arts. 15-16). Los datos bancarios y el correo siguen privados.
     assert.deepEqual(body.agency, {
@@ -188,6 +191,22 @@ describe("GET /api/tour-brochure/public/tours/:id (folleto público)", () => {
 
     assert.equal(res.statusCode, 404);
     assert.deepEqual(res.json(), { error: "Tour no encontrado" });
+  });
+
+  it("expone la descripción del tour recortada (OBS-016)", async () => {
+    mockBrochureDb();
+    const original = tourRow.description;
+    tourRow.description = "  Visita guiada a las cascadas.\nComida típica incluida.  ";
+    try {
+      const res = await app.inject({ method: "GET", url: brochureUrl(TOUR_ID) });
+      assert.equal(res.statusCode, 200);
+      assert.equal(
+        res.json().description,
+        "Visita guiada a las cascadas.\nComida típica incluida.",
+      );
+    } finally {
+      tourRow.description = original;
+    }
   });
 
   it("tour eliminado (deletedAt): no disponible públicamente (404)", async () => {

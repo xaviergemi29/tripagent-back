@@ -52,10 +52,10 @@ export class Agency {
   }
 
   /** Reemplaza las políticas generales de la agencia (`null` = sin políticas). */
-  static async updatePolicies(agencyId: string, policies: string | null) {
+  static async updatePolicies(agencyId: string, policies: string | null, userId: string) {
     const [updated] = await db
       .update(agencies)
-      .set({ policies, updatedAt: new Date().toISOString() })
+      .set({ policies, updatedByUserId: userId, updatedAt: new Date().toISOString() })
       .where(eq(agencies.id, agencyId))
       .returning({ policies: agencies.policies });
 
@@ -63,7 +63,7 @@ export class Agency {
   }
 
   /** Perfil de la agencia (sin datos bancarios ni suscripción: Zod los descarta). */
-  static async updateAgency(agencyId: string, body: UpdateAgencyBody) {
+  static async updateAgency(agencyId: string, body: UpdateAgencyBody, userId: string) {
     const [agencyUpdated] = await db
       .update(agencies)
       .set({
@@ -74,6 +74,7 @@ export class Agency {
         email: body.email,
         ...(body.address !== undefined && { address: body.address }),
         ...(body.privacyNoticeUrl !== undefined && { privacyNoticeUrl: body.privacyNoticeUrl }),
+        updatedByUserId: userId,
         updatedAt: new Date().toISOString(),
       })
       .where(eq(agencies.id, agencyId))

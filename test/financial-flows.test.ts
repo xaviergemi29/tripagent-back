@@ -1116,6 +1116,69 @@ describe("Flujos financieros y de grupo (de punta a punta)", () => {
       assert.equal(fake.booking(BOOKING).totalPrice, 2000);
     });
   });
+
+  describe("Auditoría de la cancelación y camas de hospedaje (OBS-046)", () => {
+    /** Escenario small con una cama por pasajero y una cama de la otra reserva. */
+    function withBeds() {
+      const fake = small({ ledger: [{ amount: 100 }] });
+      const bed = (bookingId: string, travelerId: string, slotIndex: number) => ({
+        id: randomUUID(),
+        agencyId: AGENCY_A,
+        bookingPassengerId: fake.passenger(bookingId, travelerId).id,
+        slotIndex,
+      });
+      const beds = {
+        titular: bed(BOOKING, TITULAR, 1),
+        companion: bed(BOOKING, COMPANION_1, 2),
+        other: bed(OTHER_BOOKING, OTHER_TITULAR, 3),
+      };
+      fake.store.tourHotelRoomAssignments.push(...Object.values(beds));
+      const remaining = () => fake.store.tourHotelRoomAssignments.map((row) => row.id);
+      return { fake, beds, remaining };
+    }
+
+    it("cancel-full: guarda quién y cuándo cancela y libera las camas de todos sus pasajeros", async () => {
+      const { fake, beds, remaining } = withBeds();
+      const res = await cancelFull({ resolutionType: "RETAIN_PENALTY", retentionAmount: 100 });
+      assert.equal(res.statusCode, 200);
+      const booking = fake.booking(BOOKING);
+      assert.equal(booking.cancelledByUserId, USER_A);
+      assert.equal(typeof booking.cancelledAt, "string");
+      // Solo queda la cama de la otra reserva.
+      assert.deepEqual(remaining(), [beds.other.id]);
+      assert.equal(fake.booking(OTHER_BOOKING).cancelledAt, undefined);
+    });
+
+    it("cancel-full rechazado (409, ya cancelada): no libera camas ni deja constancia", async () => {
+      const { fake, remaining } = withBeds();
+      fake.booking(BOOKING).status = "CANCELLED";
+      const res = await cancelFull({ resolutionType: "RETAIN_PENALTY", retentionAmount: 100 });
+      assert.equal(res.statusCode, 409);
+      assert.equal(remaining().length, 3);
+      assert.equal(fake.booking(BOOKING).cancelledAt, undefined);
+    });
+
+    it("baja de acompañante: guarda cancelledAt/By y libera solo su cama", async () => {
+      const { fake, beds, remaining } = withBeds();
+      const res = await drop(COMPANION_1, { resolutionType: "TRANSFER_TO_BOOKING" });
+      assert.equal(res.statusCode, 200);
+      const passenger = fake.passenger(BOOKING, COMPANION_1);
+      assert.equal(passenger.status, "CANCELLED");
+      assert.equal(passenger.cancelledByUserId, USER_A);
+      assert.equal(typeof passenger.cancelledAt, "string");
+      assert.deepEqual(remaining(), [beds.titular.id, beds.other.id]);
+      // El titular no se tocó.
+      assert.equal(fake.passenger(BOOKING, TITULAR).cancelledAt, undefined);
+    });
+
+    it("baja rechazada (titular → 409): conserva las camas", async () => {
+      const { fake, remaining } = withBeds();
+      const res = await drop(TITULAR, { resolutionType: "TRANSFER_TO_BOOKING" });
+      assert.equal(res.statusCode, 409);
+      assert.equal(remaining().length, 3);
+      assert.equal(fake.passenger(BOOKING, TITULAR).cancelledAt, undefined);
+    });
+  });
 });
 
 // ───────────────────────────────────────────────────────────────────────────────────────────────

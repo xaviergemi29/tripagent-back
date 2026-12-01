@@ -17,6 +17,7 @@ export class TourBrochure {
       columns: {
         id: true,
         title: true,
+        description: true,
         currency: true,
         transportModality: true,
         price: true,
@@ -60,6 +61,8 @@ export class TourBrochure {
     return {
       id: tour.id,
       title: tour.title,
+      // Texto libre del operador (itinerario e inclusiones); vacío → null para que el front no dibuje la sección.
+      description: tour.description?.trim() || null,
       currency: tour.currency,
       transportModality: tour.transportModality,
       price: tour.price,

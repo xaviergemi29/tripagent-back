@@ -483,7 +483,7 @@ export class TourService {
       let refundableTotal = 0;
       for (const booking of activeBookings) {
         // La agencia cancela: sin cargos, todo lo abonado queda como saldo a favor del cliente.
-        const ledger = await BookingService.applyFullCancellation(tx, booking.id);
+        const ledger = await BookingService.applyFullCancellation(tx, booking.id, agencyId, userId);
         refundableTotal += ledger.refundableSurplus;
       }
 

@@ -123,6 +123,10 @@ export const LODGING_ROOM_STATUS = {
   CONFIRMED: "CONFIRMED",
 } as const satisfies Record<LodgingRoomStatus, LodgingRoomStatus>;
 
+// Acción registrada en `lodging_deletion_logs` (bitácora de borrados físicos del hospedaje, OBS-047).
+export const LODGING_DELETION_ACTIONS = ["DELETE_HOTEL", "DELETE_ROOM", "DELETE_BED"] as const;
+export type LodgingDeletionAction = (typeof LODGING_DELETION_ACTIONS)[number];
+
 /**
  * Motivos de baja de la suscripción (POST /agencies/subscription/cancel). Espejo en el front
  * (`SUBSCRIPTION_CANCELLATION_REASONS`, con sus etiquetas en español).

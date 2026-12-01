@@ -72,7 +72,7 @@ describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
     const update = mock.method(
       AgencyBrandingService,
       "updateColors",
-      async (agencyId: string, body: Record<string, unknown>) =>
+      async (agencyId: string, _userId: string, body: Record<string, unknown>) =>
         ({ logoPath: null, accentColor: null, ...body, agencyId }) as never,
     );
 
@@ -85,7 +85,8 @@ describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
 
     assert.equal(res.statusCode, 200);
     assert.equal(update.mock.calls[0]?.arguments[0], AGENCY_A);
-    assert.deepEqual(update.mock.calls[0]?.arguments[1], {
+    assert.equal(update.mock.calls[0]?.arguments[1], USER_A);
+    assert.deepEqual(update.mock.calls[0]?.arguments[2], {
       primaryColor: "#0f172a",
       secondaryColor: "#aabbcc",
     });
@@ -183,7 +184,7 @@ describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
     });
 
     assert.equal(res.statusCode, 200);
-    assert.deepEqual(setPath.mock.calls[0]?.arguments, [AGENCY_A, null]);
+    assert.deepEqual(setPath.mock.calls[0]?.arguments, [AGENCY_A, null, USER_A]);
     assert.equal(fs.existsSync(path.join(LOGOS_DIR, oldName)), false);
   });
 

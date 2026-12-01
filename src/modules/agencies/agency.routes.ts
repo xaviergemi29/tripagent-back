@@ -51,7 +51,11 @@ export async function agencyRoute(app: FastifyInstance) {
     "/",
     { onRequest: [app.authenticate], schema: { body: updateAgencyBodySchema } },
     async (request, reply) => {
-      const agency = await Agency.updateAgency(request.user.agencyId, request.body);
+      const agency = await Agency.updateAgency(
+        request.user.agencyId,
+        request.body,
+        request.user.id,
+      );
       return reply.status(200).send({ data: agency });
     },
   );
@@ -185,7 +189,11 @@ export async function agencyRoute(app: FastifyInstance) {
     "/policies",
     { onRequest: [app.authenticate], schema: { body: updatePoliciesBodySchema } },
     async (request, reply) => {
-      const updated = await Agency.updatePolicies(request.user.agencyId, request.body.policies);
+      const updated = await Agency.updatePolicies(
+        request.user.agencyId,
+        request.body.policies,
+        request.user.id,
+      );
       if (!updated) return reply.status(404).send({ error: "Agencia no encontrada" });
       return reply.status(200).send({ data: { policies: updated.policies ?? null } });
     },
@@ -205,6 +213,7 @@ export async function agencyRoute(app: FastifyInstance) {
       try {
         const branding = await AgencyBrandingService.updateColors(
           request.user.agencyId,
+          request.user.id,
           request.body,
         );
         if (!branding) return reply.status(404).send({ error: "Agencia no encontrada" });
@@ -248,6 +257,7 @@ export async function agencyRoute(app: FastifyInstance) {
       const { previousLogoPath } = await AgencyBrandingService.setLogoPath(
         agencyId,
         toPublicUploadPath("logos", fileName),
+        request.user.id,
       );
       savedPath = null; // La base ya apunta al archivo nuevo: no se borra.
       await AgencyBrandingService.removeLogoFile(previousLogoPath);
@@ -266,7 +276,11 @@ export async function agencyRoute(app: FastifyInstance) {
 
   server.delete("/logo", { onRequest: [app.authenticate] }, async (request, reply) => {
     const { agencyId } = request.user;
-    const { previousLogoPath } = await AgencyBrandingService.setLogoPath(agencyId, null);
+    const { previousLogoPath } = await AgencyBrandingService.setLogoPath(
+      agencyId,
+      null,
+      request.user.id,
+    );
     await AgencyBrandingService.removeLogoFile(previousLogoPath);
     const branding = await AgencyBrandingService.getBranding(agencyId);
     return reply.status(200).send({ data: branding });

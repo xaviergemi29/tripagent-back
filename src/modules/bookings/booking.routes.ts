@@ -155,6 +155,7 @@ export async function bookingRoutes(app: FastifyInstance) {
           request.params.bookingId,
           request.body,
           request.user.agencyId,
+          request.user.id,
         );
         return reply.status(200).send({ success: true, data: result });
       } catch (error) {
