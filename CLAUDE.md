@@ -41,7 +41,7 @@ src/
 │   ├── storage/uploads.ts              # ★ única implementación de archivos
 │   └── utils/                          # reglas puras (ver "Utilidades obligatorias")
 └── modules/<dominio>/{<dominio>.routes.ts, .schema.ts, .service.ts}   # bookings usa singular (booking.*)
-drizzle/              # migraciones 0000…0053 (todas aplicadas en Neon); meta/ generado, no editar
+drizzle/              # migraciones 0000…0054 (todas aplicadas en Neon); meta/ generado, no editar
 public/uploads/{brochures,logos}/   # archivos subidos (en .gitignore)
 test/                 # fuera de src/ (tsc no las compila)
 ```

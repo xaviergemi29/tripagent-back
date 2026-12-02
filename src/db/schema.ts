@@ -66,7 +66,6 @@ export const BOOKING_STATUS = pgEnum("booking_status", [
   "PENDING", // Reservó pero falta confirmación
   "CONFIRMED", // Lugar asegurado en el bus
   "CANCELLED", // Cancelación por parte del cliente o agencia
-  "NO_SHOW", // No llegó al punto de encuentro
 ]);
 
 export const PAYMENT_STATUS = pgEnum("payment_status", [

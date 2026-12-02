@@ -310,6 +310,28 @@ describe("Pase de lista: Centro de Control (con sesión)", () => {
     }
   });
 
+  it("marcar y desmarcar solo escribe boardedAt / boardedByUserId (+ updatedAt): nunca bookings.status ni dinero (sin NO_SHOW)", async () => {
+    mockReads();
+    const calls = mockUpdate([
+      { bookingPassengerId: "bp-row-mariana", travelerId: TRAVELER_ID, boardedAt: null },
+    ]);
+    const insertSpy = mock.method(db, "insert", (() => {
+      throw new Error("el pase de lista no inserta");
+    }) as never);
+    for (const boarded of [true, false]) {
+      assert.equal((await patch(boarded)).statusCode, 200);
+    }
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.deepEqual(Object.keys(call.values).sort(), [
+        "boardedAt",
+        "boardedByUserId",
+        "updatedAt",
+      ]);
+    }
+    assert.equal(insertSpy.mock.callCount(), 0);
+  });
+
   it("desmarcar limpia la hora y el operador", async () => {
     mockReads();
     const calls = mockUpdate([
@@ -425,6 +447,24 @@ describe("Pase de lista: enlace de staff (sin sesión)", () => {
     assert.ok(params.includes(AGENCY_A));
     // La respuesta no expone ids internos.
     assert.ok(!res.body.includes(TRAVELER_ID));
+  });
+
+  it("el enlace de staff solo escribe boardedAt / boardedByUserId (sin tocar bookings.status)", async () => {
+    mockReads();
+    const calls = mockUpdate([
+      { bookingPassengerId: "bp-row-mariana", travelerId: TRAVELER_ID, boardedAt: null },
+    ]);
+    for (const boarded of [true, false]) {
+      assert.equal((await patch(keyOf("bp-row-mariana"), boarded)).statusCode, 200);
+    }
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.deepEqual(Object.keys(call.values).sort(), [
+        "boardedAt",
+        "boardedByUserId",
+        "updatedAt",
+      ]);
+    }
   });
 
   it("clave de otro enlace, de un pasajero que no está en la lista o mal formada → 404 sin escribir", async () => {

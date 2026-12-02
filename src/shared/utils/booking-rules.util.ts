@@ -35,7 +35,7 @@ export interface BookingStatusInput {
 
 /**
  * Máquina de estados DERIVADA de la reserva (regla 11 de CLAUDE.md). Función pura:
- * - CANCELLED y NO_SHOW son terminales.
+ * - CANCELLED es el único estado terminal (la asistencia se registra por pasajero, `boardedAt`).
  * - Formulario sin llenar → AWAITING_REGISTRATION.
  * - Formulario lleno + anticipo cubierto → CONFIRMED; si no → PENDING (puede revertir).
  */
@@ -45,7 +45,7 @@ export const calculateBookingStatus = ({
   requiredDeposit,
   isFormComplete,
 }: BookingStatusInput): BookingStatus => {
-  if (currentStatus === "CANCELLED" || currentStatus === "NO_SHOW") return currentStatus;
+  if (currentStatus === "CANCELLED") return currentStatus;
   if (!isFormComplete) return "AWAITING_REGISTRATION";
   return isDepositCovered(totalPaid, requiredDeposit) ? "CONFIRMED" : "PENDING";
 };

@@ -63,9 +63,33 @@ describe("Reglas de anticipo y confirmación (booking-rules.util)", () => {
     assert.equal(status("AWAITING_REGISTRATION", 0, 0, true), "CONFIRMED");
   });
 
-  it("CANCELLED y NO_SHOW nunca cambian por pagos", () => {
+  it("CANCELLED nunca cambia por pagos", () => {
     assert.equal(status("CANCELLED", 99999, 0), "CANCELLED");
-    assert.equal(status("NO_SHOW", 99999, 0), "NO_SHOW");
+  });
+});
+
+// RB-RES-008: la asistencia vive en el pasajero (`boardedAt`), no en la reserva. No existe NO_SHOW.
+describe("Ausencia al abordar no cambia la reserva (sin NO_SHOW)", () => {
+  it("grupo de 3 con 2 abordados y 1 ausente: la reserva CONFIRMED conserva su estado", () => {
+    // calculateBookingStatus no recibe el abordaje: la ausencia de un pasajero no es una entrada.
+    assert.equal(status("CONFIRMED", 1500, 1500), "CONFIRMED");
+    assert.equal(status("CONFIRMED", 4500, 1500), "CONFIRMED");
+  });
+
+  it("cobro en puerta: con saldo pendiente y sin abordar, total, pagado y estado quedan intactos", () => {
+    const ledger = computeBookingLedger({
+      status: "CONFIRMED",
+      seats: 3,
+      unitPrice: 1500,
+      charges: [],
+      payments: [{ id: "p1", type: "PAYMENT", amount: 1500, voidedPaymentId: null }],
+    });
+    assert.equal(ledger.totalObligation, 4500);
+    assert.equal(ledger.netPaid, 1500);
+    assert.equal(ledger.balance, 3000);
+    // El tour pasa a FINALIZADO y el viajero no llega: ningún recálculo cambia el estado.
+    assert.equal(status("CONFIRMED", ledger.netPaid, 1500), "CONFIRMED");
+    assert.equal(status("PENDING", 0, 1500), "PENDING");
   });
 });
 
