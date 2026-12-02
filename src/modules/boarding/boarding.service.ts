@@ -41,8 +41,6 @@ export interface BoardingTour {
 export interface BoardingRoom {
   hotelName: string;
   roomNumber: string | null;
-  /** Tipo heredado (puede ser null: las camas definen la habitación). */
-  roomType: string | null;
   matrimonialBeds: number;
   singleBeds: number;
   /** Orden de la habitación entre las de su misma configuración de camas en ese hotel. */
@@ -125,7 +123,6 @@ export class BoardingService {
           hotelId: tourHotelRooms.hotelId,
           hotelName: tourHotels.name,
           roomNumber: tourHotelRooms.roomNumber,
-          roomType: tourHotelRooms.roomType,
           matrimonialBeds: tourHotelRooms.matrimonialBeds,
           singleBeds: tourHotelRooms.singleBeds,
         })
@@ -167,7 +164,6 @@ export class BoardingService {
       roomById.set(room.roomId, {
         hotelName: room.hotelName,
         roomNumber: room.roomNumber,
-        roomType: room.roomType,
         matrimonialBeds: room.matrimonialBeds,
         singleBeds: room.singleBeds,
         typeIndex,

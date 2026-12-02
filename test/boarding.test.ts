@@ -91,7 +91,6 @@ type RoomRow = {
   hotelId: string;
   hotelName: string;
   roomNumber: string | null;
-  roomType: string | null;
   matrimonialBeds: number;
   singleBeds: number;
 };
@@ -103,7 +102,6 @@ const defaultRooms = (): RoomRow[] => [
     hotelId: "h1",
     hotelName: "Hotel Sierra",
     roomNumber: null,
-    roomType: "MATRIMONIAL",
     matrimonialBeds: 1,
     singleBeds: 0,
   },
@@ -112,7 +110,6 @@ const defaultRooms = (): RoomRow[] => [
     hotelId: "h1",
     hotelName: "Hotel Sierra",
     roomNumber: "102",
-    roomType: "MATRIMONIAL",
     matrimonialBeds: 1,
     singleBeds: 0,
   },
@@ -199,7 +196,6 @@ describe("Pase de lista: Centro de Control (con sesión)", () => {
         {
           hotelName: "Hotel Sierra",
           roomNumber: "102",
-          roomType: "MATRIMONIAL",
           matrimonialBeds: 1,
           singleBeds: 0,
           typeIndex: 2,
@@ -221,23 +217,21 @@ describe("Pase de lista: Centro de Control (con sesión)", () => {
       hotelId: string,
       matrimonialBeds: number,
       singleBeds: number,
-      roomType: string | null,
     ): RoomRow => ({
       roomId,
       hotelId,
       hotelName: hotelId === "h1" ? "Hotel Sierra" : "Hotel Mar",
       roomNumber: null,
-      roomType,
       matrimonialBeds,
       singleBeds,
     });
     mockReads(
       tourRow(),
       [
-        roomRow("r1", "h1", 0, 3, null),
-        roomRow("r2", "h1", 0, 2, "DOUBLE_INDIVIDUAL"),
-        roomRow("r3", "h1", 0, 3, null),
-        roomRow("r4", "h2", 0, 3, null),
+        roomRow("r1", "h1", 0, 3),
+        roomRow("r2", "h1", 0, 2),
+        roomRow("r3", "h1", 0, 3),
+        roomRow("r4", "h2", 0, 3),
       ],
       [
         { roomId: "r3", bookingPassengerId: "bp-row-mariana" },
@@ -255,19 +249,22 @@ describe("Pase de lista: Centro de Control (con sesión)", () => {
     assert.deepEqual(
       mariana.rooms.map((r: Record<string, unknown>) => [
         r.hotelName,
-        r.roomType,
         r.matrimonialBeds,
         r.singleBeds,
         r.typeIndex,
       ]),
       [
-        ["Hotel Sierra", null, 0, 3, 2], // la 2.ª de 3 individuales en Sierra (r2 es otra configuración)
-        ["Hotel Mar", null, 0, 3, 1], // el conteo reinicia en cada hotel
+        ["Hotel Sierra", 0, 3, 2], // la 2.ª de 3 individuales en Sierra (r2 es otra configuración)
+        ["Hotel Mar", 0, 3, 1], // el conteo reinicia en cada hotel
       ],
     );
     assert.deepEqual(
-      diego.rooms.map((r: Record<string, unknown>) => [r.roomType, r.typeIndex]),
-      [["DOUBLE_INDIVIDUAL", 1]],
+      diego.rooms.map((r: Record<string, unknown>) => [
+        r.matrimonialBeds,
+        r.singleBeds,
+        r.typeIndex,
+      ]),
+      [[0, 2, 1]],
     );
   });
 

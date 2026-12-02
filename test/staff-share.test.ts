@@ -508,7 +508,6 @@ describe("Enlace de staff: ruta pública", () => {
           hotelId: "hotel-secret-id",
           hotelName: "Hotel Sierra",
           roomNumber: null,
-          roomType: null,
           matrimonialBeds: 0,
           singleBeds: 3,
         },
@@ -538,7 +537,6 @@ describe("Enlace de staff: ruta pública", () => {
       {
         hotelName: "Hotel Sierra",
         roomNumber: null,
-        roomType: null,
         matrimonialBeds: 0,
         singleBeds: 3,
         typeIndex: 1,

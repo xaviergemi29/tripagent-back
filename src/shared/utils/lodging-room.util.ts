@@ -1,5 +1,3 @@
-import { LODGING_ROOM_TYPES, type LodgingRoomType } from "../constants/domain.constants.js";
-
 /**
  * Camas de una habitación (regla 27). La ocupación (personas) se DERIVA de las camas: una cama
  * matrimonial da 2 lugares y una individual 1. Única fuente de las reglas de camas.
@@ -16,18 +14,6 @@ export const LODGING_BED_LIMITS = {
   /** Personas por habitación: 2 · matrimoniales + individuales. */
   maxCapacity: 6,
 } as const;
-
-/**
- * Camas de los tipos heredados (dato anterior a las camas; columna `room_type`). Con 2 lugares sin
- * pareja: Doble Individual. Triple = 1 matrimonial + 1 individual; Cuádruple = 2 matrimoniales.
- */
-export const LEGACY_ROOM_TYPE_BEDS = {
-  SINGLE: { matrimonialBeds: 0, singleBeds: 1 },
-  MATRIMONIAL: { matrimonialBeds: 1, singleBeds: 0 },
-  DOUBLE_INDIVIDUAL: { matrimonialBeds: 0, singleBeds: 2 },
-  TRIPLE: { matrimonialBeds: 1, singleBeds: 1 },
-  QUADRUPLE: { matrimonialBeds: 2, singleBeds: 0 },
-} as const satisfies Record<LodgingRoomType, RoomBeds>;
 
 /** Personas que caben en la habitación: 2 · matrimoniales + individuales. */
 export const getRoomCapacity = ({ matrimonialBeds, singleBeds }: RoomBeds): number =>
@@ -87,17 +73,3 @@ export const withoutBed = (beds: RoomBeds, kind: BedKind): RoomBeds =>
   kind === "MATRIMONIAL"
     ? { matrimonialBeds: beds.matrimonialBeds - 1, singleBeds: beds.singleBeds }
     : { matrimonialBeds: beds.matrimonialBeds, singleBeds: beds.singleBeds - 1 };
-
-/**
- * Tipo heredado que corresponde EXACTAMENTE a esas camas (las 5 combinaciones de
- * `LEGACY_ROOM_TYPE_BEDS`), o `null` si no hay ninguno (p. ej. 3 individuales).
- */
-export function legacyRoomTypeForBeds(beds: RoomBeds): LodgingRoomType | null {
-  return (
-    LODGING_ROOM_TYPES.find(
-      (type) =>
-        LEGACY_ROOM_TYPE_BEDS[type].matrimonialBeds === beds.matrimonialBeds &&
-        LEGACY_ROOM_TYPE_BEDS[type].singleBeds === beds.singleBeds,
-    ) ?? null
-  );
-}

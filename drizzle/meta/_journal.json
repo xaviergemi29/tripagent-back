@@ -372,6 +372,13 @@
       "when": 1796162527018,
       "tag": "0052_wealthy_owl",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796181537074,
+      "tag": "0053_confused_quicksilver",
+      "breakpoints": true
     }
   ]
 }

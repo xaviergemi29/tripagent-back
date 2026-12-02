@@ -101,19 +101,6 @@ export const NOTIFICATION_TYPE = {
   BOOKING_COMPLETED: "BOOKING_COMPLETED",
 } as const satisfies Record<NotificationType, NotificationType>;
 
-// Tipo HEREDADO de habitación del hospedaje (regla 27). Enum de BD `lodging_room_type` (columna
-// nullable). Hoy la habitación se define por sus camas (`matrimonialBeds`, `singleBeds`); el tipo se
-// deriva con `legacyRoomTypeForBeds` (`shared/utils/lodging-room.util.ts`) y puede ser null.
-export const LODGING_ROOM_TYPES = [
-  "MATRIMONIAL",
-  "DOUBLE_INDIVIDUAL",
-  "TRIPLE",
-  "QUADRUPLE",
-  // Al final: así la migración es un `ADD VALUE` simple (sin BEFORE).
-  "SINGLE",
-] as const;
-export type LodgingRoomType = (typeof LODGING_ROOM_TYPES)[number];
-
 // Estado de una habitación con el hotel (regla 27). Enum de BD `lodging_room_status`. Espejo en el
 // front. Toda habitación nace CONSULTED; el operador la marca CONFIRMED.
 export const LODGING_ROOM_STATUSES = ["CONSULTED", "CONFIRMED"] as const;

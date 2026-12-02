@@ -15,7 +15,6 @@ import {
   LODGING_ROOM_STATUS,
   type LodgingDeletionAction,
   type LodgingRoomStatus,
-  type LodgingRoomType,
 } from "../../shared/constants/domain.constants.js";
 import {
   BusinessRuleError,
@@ -25,7 +24,6 @@ import {
 import {
   getBedOfSlot,
   getRoomCapacity,
-  legacyRoomTypeForBeds,
   withoutBed,
   type RoomBeds,
 } from "../../shared/utils/lodging-room.util.js";
@@ -56,8 +54,6 @@ export interface LodgingSlot {
 
 export interface LodgingRoom {
   id: string;
-  /** Tipo heredado: el de las 5 combinaciones conocidas de camas, o null. */
-  roomType: LodgingRoomType | null;
   matrimonialBeds: number;
   singleBeds: number;
   capacity: number;
@@ -94,7 +90,6 @@ type SlotRow = LodgingSlot & { roomId: string };
 const ROOM_COLUMNS = {
   id: tourHotelRooms.id,
   hotelId: tourHotelRooms.hotelId,
-  roomType: tourHotelRooms.roomType,
   matrimonialBeds: tourHotelRooms.matrimonialBeds,
   singleBeds: tourHotelRooms.singleBeds,
   capacity: tourHotelRooms.capacity,
@@ -151,15 +146,13 @@ const sumCapacity = (rooms: readonly { capacity: number }[]): number =>
 const normalizeHotelName = (name: string): string => name.trim().toLocaleLowerCase("es");
 
 export type PlannedRoom = RoomBeds & {
-  roomType: LodgingRoomType | null;
   capacity: number;
   position: number;
 };
 
 /**
- * Habitaciones a crear, en el orden del body: capacidad derivada de las camas y tipo heredado
- * (`legacyRoomTypeForBeds`), nunca del cliente; posición continuando desde `startPosition`. Nacen
- * sin número y CONSULTED.
+ * Habitaciones a crear, en el orden del body: capacidad derivada de las camas, nunca del cliente;
+ * posición continuando desde `startPosition`. Nacen sin número y CONSULTED.
  */
 export function planRoomBatch(
   rooms: CreateLodgingRoomsBody["rooms"],
@@ -171,7 +164,6 @@ export function planRoomBatch(
     const beds = { matrimonialBeds, singleBeds };
     for (let i = 0; i < quantity; i += 1) {
       planned.push({
-        roomType: legacyRoomTypeForBeds(beds),
         ...beds,
         capacity: getRoomCapacity(beds),
         position,
@@ -186,7 +178,6 @@ export function planRoomBatch(
 function toRoomView(room: RoomRow, slots: readonly SlotRow[]): LodgingRoom {
   return {
     id: room.id,
-    roomType: room.roomType,
     matrimonialBeds: room.matrimonialBeds,
     singleBeds: room.singleBeds,
     capacity: room.capacity,
@@ -849,7 +840,6 @@ export class LodgingService {
           hotelName: await findHotelName(tx, room.hotelId, agencyId),
           roomNumber: room.roomNumber,
           roomPosition: room.position,
-          roomType: room.roomType,
           matrimonialBeds: room.matrimonialBeds,
           singleBeds: room.singleBeds,
           capacity: room.capacity,
@@ -865,8 +855,8 @@ export class LodgingService {
   /**
    * Elimina la cama COMPLETA que contiene el lugar `slotIndex` (`getBedOfSlot`): una matrimonial
    * quita 2 lugares y una individual 1. Borra las asignaciones (vigentes o no) de esos lugares,
-   * recorre los lugares siguientes hacia abajo conservando a sus pasajeros y ajusta camas, capacidad
-   * y tipo heredado (`legacyRoomTypeForBeds`). Lugar fuera de la capacidad → 404; habitación que se
+   * recorre los lugares siguientes hacia abajo conservando a sus pasajeros y ajusta camas y capacidad.
+   * Lugar fuera de la capacidad → 404; habitación que se
    * quedaría sin camas → 409 (se elimina la habitación completa).
    */
   static async deleteBed(
@@ -927,7 +917,6 @@ export class LodgingService {
       const changes = {
         ...beds,
         capacity: getRoomCapacity(beds),
-        roomType: legacyRoomTypeForBeds(beds),
       };
       await tx
         .update(tourHotelRooms)
@@ -944,7 +933,6 @@ export class LodgingService {
           hotelName: await findHotelName(tx, room.hotelId, agencyId),
           roomNumber: room.roomNumber,
           roomPosition: room.position,
-          roomType: room.roomType,
           bedKind: bed.kind,
           bedSlots: bed.slots,
           releasedPassengers,

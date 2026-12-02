@@ -1,14 +1,11 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import { LODGING_ROOM_TYPES } from "../src/shared/constants/domain.constants.js";
 import { planRoomBatch } from "../src/modules/lodging/lodging.service.js";
 import { createLodgingRoomsBodySchema } from "../src/modules/lodging/lodging.schema.js";
 import {
   getBedOfSlot,
   getRoomBedsError,
   getRoomCapacity,
-  LEGACY_ROOM_TYPE_BEDS,
-  legacyRoomTypeForBeds,
   withoutBed,
 } from "../src/shared/utils/lodging-room.util.js";
 import { createFakeLodgingDb, type LodgingTables } from "./fake-lodging-db.js";
@@ -93,19 +90,19 @@ const passenger = (id: string, bookingN: number, travelerN: number, overrides: R
   ...overrides,
 });
 
-/** Habitación; con `roomType` heredado toma sus camas y capacidad (se pueden sobrescribir). */
+/** Habitación (por defecto una matrimonial); las camas y la capacidad se pueden sobrescribir. */
 const room = (id: string, hotelId: string, overrides: Row = {}): Row => {
-  const legacyType =
-    LODGING_ROOM_TYPES.find((type) => type === overrides.roomType) ?? "MATRIMONIAL";
-  const beds = LEGACY_ROOM_TYPE_BEDS[legacyType];
+  const roomBeds = {
+    matrimonialBeds: Number(overrides.matrimonialBeds ?? 1),
+    singleBeds: Number(overrides.singleBeds ?? 0),
+  };
   return {
     id,
     agencyId: AGENCY_A,
     tourId: TOUR_ID,
     hotelId,
-    roomType: legacyType,
-    ...beds,
-    capacity: getRoomCapacity(beds),
+    ...roomBeds,
+    capacity: getRoomCapacity(roomBeds),
     position: 1,
     roomNumber: null,
     status: "CONSULTED",
@@ -183,10 +180,10 @@ function baseTables(overrides: Partial<LodgingTables> = {}): Partial<LodgingTabl
       },
     ],
     tour_hotel_rooms: [
-      room(ROOM_DOUBLE, HOTEL_1, { roomType: "DOUBLE_INDIVIDUAL", position: 2 }),
+      room(ROOM_DOUBLE, HOTEL_1, { matrimonialBeds: 0, singleBeds: 2, position: 2 }),
       room(ROOM_MAT, HOTEL_1, { position: 1, roomNumber: "101" }),
       room(ROOM_MAT_2, HOTEL_1, { position: 3 }),
-      room(ROOM_TRIPLE_H2, HOTEL_2, { roomType: "TRIPLE", capacity: 3, position: 1 }),
+      room(ROOM_TRIPLE_H2, HOTEL_2, { matrimonialBeds: 1, singleBeds: 1, position: 1 }),
       room(ROOM_OTHER_TOUR, OTHER_TOUR_HOTEL, { tourId: OTHER_TOUR_ID }),
     ],
     tour_hotel_room_assignments: [],
@@ -255,25 +252,14 @@ describe("Reglas de camas (lodging-room.util)", () => {
       singleBeds: 0,
     });
   });
-
-  it("legacyRoomTypeForBeds: solo las 5 combinaciones exactas; dos individuales nunca son matrimonial", () => {
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 0, singleBeds: 1 }), "SINGLE");
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 1, singleBeds: 0 }), "MATRIMONIAL");
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 0, singleBeds: 2 }), "DOUBLE_INDIVIDUAL");
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 1, singleBeds: 1 }), "TRIPLE");
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 2, singleBeds: 0 }), "QUADRUPLE");
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 0, singleBeds: 3 }), null);
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 1, singleBeds: 2 }), null);
-    assert.equal(legacyRoomTypeForBeds({ matrimonialBeds: 2, singleBeds: 2 }), null);
-  });
 });
 
 describe("planRoomBatch", () => {
-  it("continúa la posición en el orden del body con capacidad y tipo heredado del servidor", () => {
+  it("continúa la posición en el orden del body con capacidad del servidor", () => {
     assert.deepEqual(planRoomBatch([beds(1, 0, 2), beds(0, 3, 1)], 4), [
-      { roomType: "MATRIMONIAL", matrimonialBeds: 1, singleBeds: 0, capacity: 2, position: 4 },
-      { roomType: "MATRIMONIAL", matrimonialBeds: 1, singleBeds: 0, capacity: 2, position: 5 },
-      { roomType: null, matrimonialBeds: 0, singleBeds: 3, capacity: 3, position: 6 },
+      { matrimonialBeds: 1, singleBeds: 0, capacity: 2, position: 4 },
+      { matrimonialBeds: 1, singleBeds: 0, capacity: 2, position: 5 },
+      { matrimonialBeds: 0, singleBeds: 3, capacity: 3, position: 6 },
     ]);
   });
 });
@@ -410,7 +396,6 @@ describe("Hospedaje del tour: /api/lodging", () => {
       );
       assert.deepEqual(hotel1.rooms[0], {
         id: ROOM_MAT,
-        roomType: "MATRIMONIAL",
         matrimonialBeds: 1,
         singleBeds: 0,
         capacity: 2,
@@ -509,7 +494,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
   });
 
   describe("POST /lodging/:tourId/rooms", () => {
-    const roomSummary = (r: Row) => [r.roomType, r.matrimonialBeds, r.singleBeds, r.capacity];
+    const roomSummary = (r: Row) => [r.matrimonialBeds, r.singleBeds, r.capacity];
 
     it("crea el hotel con habitaciones por camas, sin número, CONSULTED y posición 1..n en el orden del body", async () => {
       const fake = createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
@@ -527,11 +512,11 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.deepEqual(
         data.hotel.rooms.map((r: Row) => [r.position, ...roomSummary(r), r.roomNumber, r.status]),
         [
-          [1, "MATRIMONIAL", 1, 0, 2, null, "CONSULTED"],
-          [2, "DOUBLE_INDIVIDUAL", 0, 2, 2, null, "CONSULTED"],
-          [3, "TRIPLE", 1, 1, 3, null, "CONSULTED"],
-          [4, null, 0, 3, 3, null, "CONSULTED"],
-          [5, null, 2, 2, 6, null, "CONSULTED"],
+          [1, 1, 0, 2, null, "CONSULTED"],
+          [2, 0, 2, 2, null, "CONSULTED"],
+          [3, 1, 1, 3, null, "CONSULTED"],
+          [4, 0, 3, 3, null, "CONSULTED"],
+          [5, 2, 2, 6, null, "CONSULTED"],
         ],
       );
       assert.deepEqual(Object.keys(data.hotel.rooms[0]).sort(), [
@@ -540,7 +525,6 @@ describe("Hospedaje del tour: /api/lodging", () => {
         "matrimonialBeds",
         "position",
         "roomNumber",
-        "roomType",
         "singleBeds",
         "slots",
         "status",
@@ -551,11 +535,11 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const roomInsert = fake.writes.find((w) => w.table === "tour_hotel_rooms")?.values as Row[];
       assert.ok(roomInsert.every((r) => r.agencyId === AGENCY_A && r.tourId === TOUR_ID));
       assert.deepEqual(fake.tables.tour_hotel_rooms.map(roomSummary), [
-        ["MATRIMONIAL", 1, 0, 2],
-        ["DOUBLE_INDIVIDUAL", 0, 2, 2],
-        ["TRIPLE", 1, 1, 3],
-        [null, 0, 3, 3],
-        [null, 2, 2, 6],
+        [1, 0, 2],
+        [0, 2, 2],
+        [1, 1, 3],
+        [0, 3, 3],
+        [2, 2, 6],
       ]);
     });
 
@@ -564,14 +548,10 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const res = await postRooms({ hotelName: "Hotel", rooms: [beds(0, 2)] });
       assert.equal(res.statusCode, 201);
       assert.equal(res.json().data.createdRooms, 1);
-      assert.deepEqual(res.json().data.hotel.rooms.map(roomSummary), [
-        ["DOUBLE_INDIVIDUAL", 0, 2, 2],
-      ]);
-      assert.deepEqual(fake.tables.tour_hotel_rooms.map(roomSummary), [
-        ["DOUBLE_INDIVIDUAL", 0, 2, 2],
-      ]);
+      assert.deepEqual(res.json().data.hotel.rooms.map(roomSummary), [[0, 2, 2]]);
+      assert.deepEqual(fake.tables.tour_hotel_rooms.map(roomSummary), [[0, 2, 2]]);
       const lodging = (await getLodging()).json().data;
-      assert.deepEqual(lodging.hotels[0].rooms.map(roomSummary), [["DOUBLE_INDIVIDUAL", 0, 2, 2]]);
+      assert.deepEqual(lodging.hotels[0].rooms.map(roomSummary), [[0, 2, 2]]);
     });
 
     it("configuraciones repetidas se permiten y se crean en el orden del body", async () => {
@@ -626,24 +606,24 @@ describe("Hospedaje del tour: /api/lodging", () => {
       );
     });
 
-    it("capacidad y tipo heredado los decide el servidor: las camas mandan sobre roomType y capacity", async () => {
+    it("la capacidad la decide el servidor: las camas mandan sobre capacity", async () => {
       createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
       const res = await postRooms({
         hotelName: "Hotel",
-        rooms: [{ ...beds(0, 2), roomType: "MATRIMONIAL", capacityPerRoom: 99, capacity: 99 }],
+        rooms: [{ ...beds(0, 2), capacityPerRoom: 99, capacity: 99 }],
         totalCapacity: 99,
       });
       assert.equal(res.statusCode, 201);
       const { data } = res.json();
-      assert.deepEqual(data.hotel.rooms.map(roomSummary), [["DOUBLE_INDIVIDUAL", 0, 2, 2]]);
+      assert.deepEqual(data.hotel.rooms.map(roomSummary), [[0, 2, 2]]);
       assert.equal(data.createdCapacity, 2);
     });
 
-    it("el formato anterior { roomType, quantity } ya no se acepta → 400", async () => {
+    it("un lote sin camas (solo cantidad) no se acepta → 400", async () => {
       createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
       const res = await postRooms({
         hotelName: "Hotel Individual",
-        rooms: [{ roomType: "SINGLE", quantity: 2 }],
+        rooms: [{ quantity: 2 }],
       });
       assert.equal(res.statusCode, 400);
     });
@@ -663,8 +643,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
         { hotelName: "Hotel", rooms: [beds(1, 0, 0)] },
         { hotelName: "Hotel", rooms: [beds(1, 0, 51)] },
         { hotelName: "   ", rooms: [beds(1, 0)] },
-        { hotelName: "Hotel", rooms: [{ roomType: "SUITE", quantity: 1 }] },
-        { hotelName: "Hotel", rooms: [{ roomType: "TRIPLE", quantity: 0 }] },
+        { hotelName: "Hotel", rooms: [{ quantity: 1 }] }, // sin camas
+        { hotelName: "Hotel", rooms: [{ matrimonialBeds: 1, singleBeds: 0, quantity: 0 }] },
       ];
       for (const body of invalidBodies) {
         const res = await postRooms(body);
@@ -852,7 +832,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       createFakeLodgingDb(
         baseTables({
           tour_hotel_rooms: [
-            room(SIX, HOTEL_2, { roomType: null, matrimonialBeds: 2, singleBeds: 2, capacity: 6 }),
+            room(SIX, HOTEL_2, { matrimonialBeds: 2, singleBeds: 2, capacity: 6 }),
           ],
         }),
       );
@@ -865,7 +845,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         { slotIndex: 5, bookingPassengerId: P_TITULAR },
         { slotIndex: 6, bookingPassengerId: P_SOLO },
       ]);
-      assert.equal(res.json().data.room.roomType, null);
+      assert.equal("roomType" in res.json().data.room, false);
     });
 
     it("404: pasajero dado de baja, de reserva cancelada o borrada, de otro tour o inexistente", async () => {
@@ -1032,7 +1012,6 @@ describe("Hospedaje del tour: /api/lodging", () => {
         hotelName: "Hotel Mar",
         roomNumber: null,
         roomPosition: 1,
-        roomType: "TRIPLE",
         matrimonialBeds: 1,
         singleBeds: 1,
         capacity: 3,
@@ -1049,7 +1028,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       });
       assert.equal(res.statusCode, 201);
       const created = fake.tables.tour_hotel_rooms.find(
-        (r) => r.hotelId === HOTEL_1 && r.roomType === "TRIPLE",
+        (r) => r.hotelId === HOTEL_1 && r.matrimonialBeds === 1 && r.singleBeds === 1,
       );
       assert.equal(created!.position, 4);
     });
@@ -1073,9 +1052,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
       baseTables({
         tour_hotel_rooms: [
           ...(baseTables().tour_hotel_rooms ?? []),
-          room(QUAD, HOTEL_2, { roomType: "QUADRUPLE", position: 2 }),
+          room(QUAD, HOTEL_2, { matrimonialBeds: 2, position: 2 }),
           room(SIX, HOTEL_2, {
-            roomType: null,
             matrimonialBeds: 2,
             singleBeds: 2,
             capacity: 6,
@@ -1106,20 +1084,14 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const { room: updated, releasedPassenger, releasedPassengers } = res.json().data;
       assert.equal(releasedPassenger, true);
       assert.equal(releasedPassengers, 2);
-      assert.deepEqual(
-        [updated.matrimonialBeds, updated.singleBeds, updated.capacity, updated.roomType],
-        [1, 2, 4, null],
-      );
+      assert.deepEqual([updated.matrimonialBeds, updated.singleBeds, updated.capacity], [1, 2, 4]);
       assert.deepEqual(updated.slots, [{ slotIndex: 2, bookingPassengerId: P_SOLO }]);
       assert.deepEqual(storedSlots(fake, SIX), [
         [2, P_SOLO],
         [3, P_DROPPED],
       ]);
       const stored = storedRoom(fake, SIX);
-      assert.deepEqual(
-        [stored.matrimonialBeds, stored.singleBeds, stored.capacity, stored.roomType],
-        [1, 2, 4, null],
-      );
+      assert.deepEqual([stored.matrimonialBeds, stored.singleBeds, stored.capacity], [1, 2, 4]);
       assert.equal(typeof stored.updatedAt, "string");
 
       // Bitácora (OBS-047) en la misma transacción del borrado de la cama.
@@ -1133,7 +1105,6 @@ describe("Hospedaje del tour: /api/lodging", () => {
         hotelName: "Hotel Mar",
         roomNumber: null,
         roomPosition: 3,
-        roomType: null,
         bedKind: "MATRIMONIAL",
         bedSlots: [1, 2],
         releasedPassengers: 2,
@@ -1195,24 +1166,25 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal(fake.tables.tour_hotel_room_assignments.length, 0);
     });
 
-    it("ajusta el tipo heredado a las camas que quedan y el GET posterior lo refleja", async () => {
+    it("ajusta camas y capacidad y el GET posterior lo refleja", async () => {
       const fake = createFakeLodgingDb(bedTables([]));
-      const cases: [string, number, string | null, number, number][] = [
-        [QUAD, 4, "MATRIMONIAL", 1, 0], // Cuádruple (2 matrimoniales) → 1 matrimonial
-        [ROOM_TRIPLE_H2, 3, "MATRIMONIAL", 1, 0], // Triple sin su individual → 1 matrimonial
-        [ROOM_DOUBLE, 2, "SINGLE", 0, 1], // Doble Individual → 1 individual
-        [SIX, 1, null, 1, 2], // 2+2 → 1 matrimonial + 2 individuales
-        [SIX, 1, "DOUBLE_INDIVIDUAL", 0, 2], // → 2 individuales: nunca matrimonial
+      const cases: [string, number, number, number][] = [
+        [QUAD, 4, 1, 0], // Cuádruple (2 matrimoniales) → 1 matrimonial
+        [ROOM_TRIPLE_H2, 3, 1, 0], // Triple sin su individual → 1 matrimonial
+        [ROOM_DOUBLE, 2, 0, 1], // Doble Individual → 1 individual
+        [SIX, 1, 1, 2], // 2+2 → 1 matrimonial + 2 individuales
+        [SIX, 1, 0, 2], // → 2 individuales: nunca matrimonial
       ];
-      for (const [roomId, slot, roomType, matrimonialBeds, singleBeds] of cases) {
+      for (const [roomId, slot, matrimonialBeds, singleBeds] of cases) {
         const res = await deleteBed(roomId, slot);
         assert.equal(res.statusCode, 200, `${roomId} lugar ${slot}`);
         const updated = res.json().data.room;
         assert.deepEqual(
-          [updated.roomType, updated.matrimonialBeds, updated.singleBeds, updated.capacity],
-          [roomType, matrimonialBeds, singleBeds, 2 * matrimonialBeds + singleBeds],
+          [updated.matrimonialBeds, updated.singleBeds, updated.capacity],
+          [matrimonialBeds, singleBeds, 2 * matrimonialBeds + singleBeds],
         );
-        assert.equal(storedRoom(fake, roomId).roomType, roomType);
+        assert.equal("roomType" in updated, false);
+        assert.equal(storedRoom(fake, roomId).matrimonialBeds, matrimonialBeds);
       }
 
       const rooms = new Map<string, Row>(
@@ -1224,14 +1196,14 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.deepEqual(
         [QUAD, ROOM_TRIPLE_H2, ROOM_DOUBLE, SIX, ROOM_MAT].map((id) => {
           const r = rooms.get(id)!;
-          return [r.roomType, r.matrimonialBeds, r.singleBeds, r.capacity];
+          return [r.matrimonialBeds, r.singleBeds, r.capacity];
         }),
         [
-          ["MATRIMONIAL", 1, 0, 2],
-          ["MATRIMONIAL", 1, 0, 2],
-          ["SINGLE", 0, 1, 1],
-          ["DOUBLE_INDIVIDUAL", 0, 2, 2],
-          ["MATRIMONIAL", 1, 0, 2], // sin cambios
+          [1, 0, 2],
+          [1, 0, 2],
+          [0, 1, 1],
+          [0, 2, 2],
+          [1, 0, 2], // sin cambios
         ],
       );
     });
@@ -1242,7 +1214,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         baseTables({
           tour_hotel_rooms: [
             room(ROOM_MAT, HOTEL_1),
-            room(SINGLE_ROOM, HOTEL_1, { roomType: "SINGLE", position: 2 }),
+            room(SINGLE_ROOM, HOTEL_1, { matrimonialBeds: 0, singleBeds: 1, position: 2 }),
           ],
         }),
       );

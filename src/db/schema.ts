@@ -20,7 +20,6 @@ import type { LayoutMap } from "../shared/utils/vehicle-layout.util.js";
 import {
   LODGING_DELETION_ACTIONS,
   LODGING_ROOM_STATUSES,
-  LODGING_ROOM_TYPES,
 } from "../shared/constants/domain.constants.js";
 
 export const CURRENCIES = pgEnum("currency", ["MXN", "USD"]);
@@ -82,8 +81,6 @@ export const PASSENGER_TYPE = pgEnum("passenger_type", ["ADULT", "CHILD"]);
 
 export const AGENCY_ROLES = pgEnum("agency_roles", ["ADMIN", "SALES", "GUIDE"]);
 
-// Tipo heredado de habitación del hospedaje (regla 27); las camas definen la capacidad.
-export const LODGING_ROOM_TYPE = pgEnum("lodging_room_type", LODGING_ROOM_TYPES);
 // Estado de la habitación con el hotel (regla 27): consultada o confirmada.
 export const LODGING_ROOM_STATUS = pgEnum("lodging_room_status", LODGING_ROOM_STATUSES);
 // Acción de la bitácora de borrados del hospedaje (OBS-047).
@@ -788,8 +785,6 @@ export const tourHotelRooms = pgTable(
       .references(() => tourHotels.id, { onDelete: "cascade" })
       .notNull(),
     roomNumber: varchar("room_number", { length: 10 }),
-    // Dato heredado: el tipo de las 5 combinaciones de camas conocidas, o null (legacyRoomTypeForBeds).
-    roomType: LODGING_ROOM_TYPE("room_type"),
     // Camas (regla 27): matrimonial = 2 lugares, individual = 1. capacity = 2·matrimoniales + individuales.
     matrimonialBeds: integer("matrimonial_beds").notNull(),
     singleBeds: integer("single_beds").notNull(),
