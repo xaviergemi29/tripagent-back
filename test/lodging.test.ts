@@ -21,7 +21,7 @@ import {
 // Hospedaje del tour (regla 27): hoteles, habitaciones y rooming list.
 
 type Row = Record<string, unknown>;
-type LodgingSlotRow = { slotIndex: number; bookingPassengerId: string };
+type LodgingSlotRow = { slotIndex: number; bookingPassengerId: string | null; isStaff: boolean };
 
 const uuid = (prefix: string, n: number) =>
   `${prefix.repeat(8)}-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -53,6 +53,7 @@ const tour = (id: string, overrides: Row = {}): Row => ({
   departureDateTime: "2099-03-10",
   returnDate: "2099-03-12",
   cancelledAt: null,
+  staffCapacity: 0,
   ...overrides,
 });
 
@@ -125,6 +126,7 @@ const assignment = (roomId: string, hotelId: string, slotIndex: number, bpId: st
   roomId,
   slotIndex,
   bookingPassengerId: bpId,
+  isStaff: false,
 });
 
 function baseTables(overrides: Partial<LodgingTables> = {}): Partial<LodgingTables> {
@@ -366,7 +368,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const res = await getLodging();
       assert.equal(res.statusCode, 200);
       assert.deepEqual(res.json(), {
-        data: { hotels: [], passengers: [], totalRooms: 0, totalCapacity: 0 },
+        data: { staffCapacity: 0, hotels: [], passengers: [], totalRooms: 0, totalCapacity: 0 },
       });
     });
 
@@ -477,12 +479,14 @@ describe("Hospedaje del tour: /api/lodging", () => {
         data.hotels.flatMap((hotel: { rooms: Row[] }) => hotel.rooms.map((r) => [r.id, r.slots])),
       );
       assert.deepEqual(rooms[ROOM_DOUBLE], [
-        { slotIndex: 1, bookingPassengerId: P_SOLO },
-        { slotIndex: 2, bookingPassengerId: P_TITULAR },
+        { slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false },
+        { slotIndex: 2, bookingPassengerId: P_TITULAR, isStaff: false },
       ]);
       assert.deepEqual(rooms[ROOM_MAT], []);
       assert.deepEqual(rooms[ROOM_MAT_2], []);
-      assert.deepEqual(rooms[ROOM_TRIPLE_H2], [{ slotIndex: 3, bookingPassengerId: P_TITULAR }]);
+      assert.deepEqual(rooms[ROOM_TRIPLE_H2], [
+        { slotIndex: 3, bookingPassengerId: P_TITULAR, isStaff: false },
+      ]);
     });
 
     it("tour ajeno → 404", async () => {
@@ -596,7 +600,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         ],
       );
       assert.deepEqual(data.hotel.rooms[0].slots, [
-        { slotIndex: 1, bookingPassengerId: P_TITULAR },
+        { slotIndex: 1, bookingPassengerId: P_TITULAR, isStaff: false },
       ]);
       assert.equal(data.createdRooms, 2);
       assert.equal(data.createdCapacity, 8);
@@ -684,7 +688,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
           [
             "POST",
             `${roomUrl(ROOM_MAT)}/assignments`,
-            { assignments: [{ slotIndex: 1, bookingPassengerId: P_SOLO }] },
+            { assignments: [{ slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false }] },
           ],
           ["DELETE", `${roomUrl(ROOM_MAT)}/slots/1`, undefined],
           ["DELETE", roomUrl(ROOM_MAT), undefined],
@@ -720,7 +724,9 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const { room: updated } = res.json().data;
       assert.equal(updated.roomNumber, "204");
       assert.equal(updated.status, "CONSULTED");
-      assert.deepEqual(updated.slots, [{ slotIndex: 1, bookingPassengerId: P_SOLO }]);
+      assert.deepEqual(updated.slots, [
+        { slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false },
+      ]);
       const stored = fake.tables.tour_hotel_rooms.find((r) => r.id === ROOM_DOUBLE)!;
       assert.equal(stored.roomNumber, "204");
       assert.equal(typeof stored.updatedAt, "string");
@@ -778,7 +784,9 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const fake = createFakeLodgingDb(baseTables());
       const res = await assign(ROOM_DOUBLE, [{ slotIndex: 2, bookingPassengerId: P_SOLO }]);
       assert.equal(res.statusCode, 201);
-      assert.deepEqual(res.json().data.room.slots, [{ slotIndex: 2, bookingPassengerId: P_SOLO }]);
+      assert.deepEqual(res.json().data.room.slots, [
+        { slotIndex: 2, bookingPassengerId: P_SOLO, isStaff: false },
+      ]);
       const [stored] = fake.tables.tour_hotel_room_assignments;
       assert.equal(stored!.assignedByUserId, USER_A);
       assert.equal(stored!.hotelId, HOTEL_1);
@@ -794,8 +802,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
       ]);
       assert.equal(res.statusCode, 201);
       assert.deepEqual(res.json().data.room.slots, [
-        { slotIndex: 1, bookingPassengerId: P_TITULAR },
-        { slotIndex: 2, bookingPassengerId: P_COMPANION },
+        { slotIndex: 1, bookingPassengerId: P_TITULAR, isStaff: false },
+        { slotIndex: 2, bookingPassengerId: P_COMPANION, isStaff: false },
       ]);
     });
 
@@ -807,16 +815,16 @@ describe("Hospedaje del tour: /api/lodging", () => {
 
       for (const assignments of [
         [],
-        [{ slotIndex: 0, bookingPassengerId: P_SOLO }],
+        [{ slotIndex: 0, bookingPassengerId: P_SOLO, isStaff: false }],
         [
-          { slotIndex: 1, bookingPassengerId: P_SOLO },
-          { slotIndex: 1, bookingPassengerId: P_TITULAR },
+          { slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false },
+          { slotIndex: 1, bookingPassengerId: P_TITULAR, isStaff: false },
         ],
         [
-          { slotIndex: 1, bookingPassengerId: P_SOLO },
-          { slotIndex: 2, bookingPassengerId: P_SOLO },
+          { slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false },
+          { slotIndex: 2, bookingPassengerId: P_SOLO, isStaff: false },
         ],
-        [{ slotIndex: 7, bookingPassengerId: P_SOLO }], // ninguna habitación pasa de 6 lugares
+        [{ slotIndex: 7, bookingPassengerId: P_SOLO, isStaff: false }], // ninguna habitación pasa de 6 lugares
         [1, 2, 3, 4, 5, 6, 7].map((n) => ({
           slotIndex: n,
           bookingPassengerId: uuid("d", 10 + n),
@@ -842,8 +850,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
       ]);
       assert.equal(res.statusCode, 201);
       assert.deepEqual(res.json().data.room.slots, [
-        { slotIndex: 5, bookingPassengerId: P_TITULAR },
-        { slotIndex: 6, bookingPassengerId: P_SOLO },
+        { slotIndex: 5, bookingPassengerId: P_TITULAR, isStaff: false },
+        { slotIndex: 6, bookingPassengerId: P_SOLO, isStaff: false },
       ]);
       assert.equal("roomType" in res.json().data.room, false);
     });
@@ -904,7 +912,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const res = await assign(ROOM_MAT, [{ slotIndex: 1, bookingPassengerId: P_TITULAR }]);
       assert.equal(res.statusCode, 201);
       assert.deepEqual(res.json().data.room.slots, [
-        { slotIndex: 1, bookingPassengerId: P_TITULAR },
+        { slotIndex: 1, bookingPassengerId: P_TITULAR, isStaff: false },
       ]);
       assert.deepEqual(
         fake.tables.tour_hotel_room_assignments.map((row) => row.bookingPassengerId),
@@ -914,7 +922,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
 
     it("habitación de otro tour o de otra agencia → 404 sin escribir", async () => {
       const fake = createFakeLodgingDb(baseTables());
-      const payload = [{ slotIndex: 1, bookingPassengerId: P_SOLO }];
+      const payload = [{ slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false }];
       assert.equal((await assign(ROOM_OTHER_TOUR, payload)).statusCode, 404);
       assert.equal((await assign(ROOM_MAT, payload, AGENCY_B)).statusCode, 404);
       assert.equal(writesOf(fake).length, 0);
@@ -934,7 +942,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const res = await unassign(ROOM_MAT, 1);
       assert.equal(res.statusCode, 200);
       assert.deepEqual(res.json().data.room.slots, [
-        { slotIndex: 2, bookingPassengerId: P_COMPANION },
+        { slotIndex: 2, bookingPassengerId: P_COMPANION, isStaff: false },
       ]);
       assert.equal(fake.tables.tour_hotel_room_assignments.length, 1);
     });
@@ -1016,6 +1024,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         singleBeds: 1,
         capacity: 3,
         releasedPassengers: 2,
+        releasedStaffSlots: 0,
       });
     });
 
@@ -1085,7 +1094,9 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal(releasedPassenger, true);
       assert.equal(releasedPassengers, 2);
       assert.deepEqual([updated.matrimonialBeds, updated.singleBeds, updated.capacity], [1, 2, 4]);
-      assert.deepEqual(updated.slots, [{ slotIndex: 2, bookingPassengerId: P_SOLO }]);
+      assert.deepEqual(updated.slots, [
+        { slotIndex: 2, bookingPassengerId: P_SOLO, isStaff: false },
+      ]);
       assert.deepEqual(storedSlots(fake, SIX), [
         [2, P_SOLO],
         [3, P_DROPPED],
@@ -1108,6 +1119,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         bedKind: "MATRIMONIAL",
         bedSlots: [1, 2],
         releasedPassengers: 2,
+        releasedStaffSlots: 0,
       });
     });
 
@@ -1130,8 +1142,8 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal(res.statusCode, 200);
       assert.equal(res.json().data.releasedPassengers, 1);
       assert.deepEqual(res.json().data.room.slots, [
-        { slotIndex: 1, bookingPassengerId: P_TITULAR },
-        { slotIndex: 4, bookingPassengerId: P_SOLO },
+        { slotIndex: 1, bookingPassengerId: P_TITULAR, isStaff: false },
+        { slotIndex: 4, bookingPassengerId: P_SOLO, isStaff: false },
       ]);
       assert.deepEqual(storedSlots(fake, SIX), [
         [1, P_TITULAR],
@@ -1149,7 +1161,9 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal(releasedPassenger, true);
       assert.equal(releasedPassengers, 1);
       assert.deepEqual([updated.matrimonialBeds, updated.singleBeds, updated.capacity], [2, 1, 5]);
-      assert.deepEqual(updated.slots, [{ slotIndex: 5, bookingPassengerId: P_SOLO }]);
+      assert.deepEqual(updated.slots, [
+        { slotIndex: 5, bookingPassengerId: P_SOLO, isStaff: false },
+      ]);
       assert.deepEqual(storedSlots(fake, SIX), [[5, P_SOLO]]);
     });
 
@@ -1465,6 +1479,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         hotelName: "Hotel Real",
         deletedRoomsCount: 3,
         releasedPassengersCount: 2,
+        releasedStaffSlots: 0,
       });
     });
 
@@ -1486,6 +1501,219 @@ describe("Hospedaje del tour: /api/lodging", () => {
     });
   });
 
+  describe("Lugares de staff (staffCapacity del tour)", () => {
+    const withStaff = (staffCapacity: number, overrides: Partial<LodgingTables> = {}) =>
+      baseTables({ tours: [tour(TOUR_ID, { staffCapacity }), tour(OTHER_TOUR_ID)], ...overrides });
+    const staffSlot = (roomId: string, hotelId: string, slotIndex: number): Row => ({
+      id: `staff-${roomId}-${slotIndex}`,
+      agencyId: AGENCY_A,
+      tourId: TOUR_ID,
+      hotelId,
+      roomId,
+      slotIndex,
+      bookingPassengerId: null,
+      isStaff: true,
+    });
+
+    it("GET trae staffCapacity y los lugares de staff con isStaff y sin pasajero", async () => {
+      createFakeLodgingDb(
+        withStaff(2, {
+          tour_hotel_room_assignments: [
+            staffSlot(ROOM_MAT, HOTEL_1, 1),
+            assignment(ROOM_MAT, HOTEL_1, 2, P_TITULAR),
+          ],
+        }),
+      );
+      const { staffCapacity, hotels } = (await getLodging()).json().data;
+      assert.equal(staffCapacity, 2);
+      const slots = hotels
+        .find((h: Row) => h.id === HOTEL_1)
+        .rooms.find((r: Row) => r.id === ROOM_MAT).slots;
+      assert.deepEqual(slots, [
+        { slotIndex: 1, bookingPassengerId: null, isStaff: true },
+        { slotIndex: 2, bookingPassengerId: P_TITULAR, isStaff: false },
+      ]);
+    });
+
+    it("asigna y libera staff en cama matrimonial (2 lugares) y en individual (1)", async () => {
+      const fake = createFakeLodgingDb(withStaff(2));
+      const res = await assign(ROOM_MAT, [
+        { slotIndex: 1, isStaff: true },
+        { slotIndex: 2, isStaff: true },
+      ]);
+      assert.equal(res.statusCode, 201);
+      assert.deepEqual(
+        res.json().data.room.slots.map((s: LodgingSlotRow) => [s.slotIndex, s.isStaff]),
+        [
+          [1, true],
+          [2, true],
+        ],
+      );
+      const [stored] = fake.tables.tour_hotel_room_assignments;
+      assert.equal(stored!.bookingPassengerId, null);
+      assert.equal(stored!.assignedByUserId, USER_A);
+
+      assert.equal((await unassign(ROOM_MAT, 1)).statusCode, 200);
+      assert.equal(fake.tables.tour_hotel_room_assignments.length, 1);
+
+      // Cama individual: otro hotel del tour libre de staff.
+      const single = await assign(ROOM_TRIPLE_H2, [{ slotIndex: 3, isStaff: true }]);
+      assert.equal(single.statusCode, 201);
+      assert.equal((await unassign(ROOM_TRIPLE_H2, 3)).statusCode, 200);
+    });
+
+    it("el tope es por hotel: staffCapacity en cada hotel del mismo tour", async () => {
+      createFakeLodgingDb(withStaff(2));
+      assert.equal(
+        (
+          await assign(ROOM_MAT, [
+            { slotIndex: 1, isStaff: true },
+            { slotIndex: 2, isStaff: true },
+          ])
+        ).statusCode,
+        201,
+      );
+      assert.equal(
+        (
+          await assign(ROOM_TRIPLE_H2, [
+            { slotIndex: 1, isStaff: true },
+            { slotIndex: 2, isStaff: true },
+          ])
+        ).statusCode,
+        201,
+      );
+    });
+
+    it("staffCapacity 0 → 409 sin escribir", async () => {
+      const fake = createFakeLodgingDb(withStaff(0));
+      const res = await assign(ROOM_MAT, [{ slotIndex: 1, isStaff: true }]);
+      assert.equal(res.statusCode, 409);
+      assert.match(res.json().error, /no tiene lugares de staff/);
+      assert.equal(writesOf(fake).length, 0);
+    });
+
+    it("superar staffCapacity en un hotel (acumulado entre habitaciones) → 409", async () => {
+      const fake = createFakeLodgingDb(
+        withStaff(2, { tour_hotel_room_assignments: [staffSlot(ROOM_MAT, HOTEL_1, 1)] }),
+      );
+      const res = await assign(ROOM_DOUBLE, [
+        { slotIndex: 1, isStaff: true },
+        { slotIndex: 2, isStaff: true },
+      ]);
+      assert.equal(res.statusCode, 409);
+      assert.match(res.json().error, /1 de 2 lugares de staff.*solo puedes asignar 1 más/);
+      assert.equal(fake.tables.tour_hotel_room_assignments.length, 1);
+    });
+
+    it("cama ocupada por staff o por un pasajero vigente → 409; staff fuera de capacidad → 400", async () => {
+      createFakeLodgingDb(
+        withStaff(3, {
+          tour_hotel_room_assignments: [
+            staffSlot(ROOM_MAT, HOTEL_1, 1),
+            assignment(ROOM_MAT, HOTEL_1, 2, P_TITULAR),
+          ],
+        }),
+      );
+      assert.equal(
+        (await assign(ROOM_MAT, [{ slotIndex: 1, bookingPassengerId: P_SOLO }])).statusCode,
+        409,
+      );
+      assert.equal((await assign(ROOM_MAT, [{ slotIndex: 2, isStaff: true }])).statusCode, 409);
+      assert.equal((await assign(ROOM_MAT, [{ slotIndex: 3, isStaff: true }])).statusCode, 400);
+    });
+
+    it("mezcla pasajero y staff en un envío", async () => {
+      createFakeLodgingDb(withStaff(1));
+      const res = await assign(ROOM_MAT, [
+        { slotIndex: 1, bookingPassengerId: P_SOLO },
+        { slotIndex: 2, isStaff: true },
+      ]);
+      assert.equal(res.statusCode, 201);
+    });
+
+    it("habitación o tour ajeno → 404", async () => {
+      createFakeLodgingDb(withStaff(2));
+      assert.equal(
+        (await assign(ROOM_OTHER_TOUR, [{ slotIndex: 1, isStaff: true }])).statusCode,
+        404,
+      );
+      assert.equal(
+        (await assign(ROOM_MAT, [{ slotIndex: 1, isStaff: true }], AGENCY_B)).statusCode,
+        404,
+      );
+    });
+
+    it("eliminar una cama con staff lo libera y queda en la bitácora", async () => {
+      const fake = createFakeLodgingDb(
+        withStaff(2, {
+          tour_hotel_room_assignments: [
+            staffSlot(ROOM_TRIPLE_H2, HOTEL_2, 1),
+            staffSlot(ROOM_TRIPLE_H2, HOTEL_2, 2),
+            assignment(ROOM_TRIPLE_H2, HOTEL_2, 3, P_SOLO),
+          ],
+        }),
+      );
+      const res = await deleteBed(ROOM_TRIPLE_H2, 1); // matrimonial: lugares 1 y 2
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.json().data.releasedPassengers, 0);
+      assert.deepEqual(res.json().data.room.slots, [
+        { slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false },
+      ]);
+      const log = fake.tables.lodging_deletion_logs[0]!;
+      assert.equal(log.action, "DELETE_BED");
+      assert.equal((log.summary as Row).releasedStaffSlots, 2);
+      assert.equal((log.summary as Row).releasedPassengers, 0);
+    });
+
+    it("eliminar una habitación con staff lo libera y queda en la bitácora", async () => {
+      const fake = createFakeLodgingDb(
+        withStaff(2, {
+          tour_hotel_room_assignments: [
+            staffSlot(ROOM_TRIPLE_H2, HOTEL_2, 1),
+            assignment(ROOM_TRIPLE_H2, HOTEL_2, 3, P_SOLO),
+          ],
+        }),
+      );
+      const res = await deleteRoom(ROOM_TRIPLE_H2);
+      assert.deepEqual(res.json().data, { deletedRoomId: ROOM_TRIPLE_H2, releasedPassengers: 1 });
+      assert.equal(fake.tables.tour_hotel_room_assignments.length, 0);
+      assert.equal((fake.tables.lodging_deletion_logs[0]!.summary as Row).releasedStaffSlots, 1);
+    });
+
+    it("eliminar un hotel con staff lo libera sin cambiar la respuesta HTTP", async () => {
+      const fake = createFakeLodgingDb(
+        withStaff(2, {
+          tour_hotel_room_assignments: [
+            staffSlot(ROOM_MAT, HOTEL_1, 1),
+            assignment(ROOM_MAT, HOTEL_1, 2, P_TITULAR),
+            staffSlot(ROOM_TRIPLE_H2, HOTEL_2, 1),
+          ],
+        }),
+      );
+      const res = await deleteHotel(HOTEL_1);
+      assert.deepEqual(res.json().data, {
+        deletedHotelId: HOTEL_1,
+        deletedRoomsCount: 3,
+        releasedPassengersCount: 1,
+      });
+      // El staff del otro hotel no se toca.
+      assert.deepEqual(
+        fake.tables.tour_hotel_room_assignments.map((a) => a.roomId),
+        [ROOM_TRIPLE_H2],
+      );
+      const summary = fake.tables.lodging_deletion_logs[0]!.summary as Row;
+      assert.equal(summary.releasedPassengersCount, 1);
+      assert.equal(summary.releasedStaffSlots, 1);
+    });
+
+    it("la CHECK de fila: staff sin pasajero y pasajero sin staff (body inválido → 400)", async () => {
+      createFakeLodgingDb(withStaff(2));
+      for (const body of [[{ slotIndex: 1 }], [{ slotIndex: 1, isStaff: false }]]) {
+        assert.equal((await assign(ROOM_MAT, body)).statusCode, 400, JSON.stringify(body));
+      }
+    });
+  });
+
   it("Modo Auditoría (FINALIZADO o CANCELADO) → 409 sin escribir en ninguna mutación", async () => {
     for (const overrides of [
       { departureDateTime: "2020-01-01", returnDate: null },
@@ -1500,6 +1728,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         await postRooms({ hotelName: "Hotel", rooms: [beds(1, 1)] }),
         await patchRoom(ROOM_MAT, { roomNumber: "300", status: "CONFIRMED" }),
         await assign(ROOM_DOUBLE, [{ slotIndex: 1, bookingPassengerId: P_SOLO }]),
+        await assign(ROOM_DOUBLE, [{ slotIndex: 2, isStaff: true }]),
         await unassign(ROOM_MAT, 1),
         await deleteRoom(ROOM_MAT),
         await deleteBed(ROOM_TRIPLE_H2, 1),

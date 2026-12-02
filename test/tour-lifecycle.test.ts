@@ -2,6 +2,7 @@ import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/db/index.js";
 import { TourService } from "../src/modules/tours/tours.service.js";
+import { LodgingService } from "../src/modules/lodging/lodging.service.js";
 import { BookingStatusService } from "../src/modules/bookings/booking-status.service.js";
 import {
   AGENCY_A,
@@ -247,6 +248,54 @@ describe("Ciclo de vida del tour", () => {
 
       assert.equal(res.statusCode, 409);
       assert.equal(update.mock.callCount(), 0);
+    });
+
+    it("bajar staffCapacity por debajo de los lugares de staff de un hotel → 409 STAFF_LODGING_EXCEED_CAPACITY", async () => {
+      const { update } = updateSpy();
+      mockTransaction({
+        select: selectSequence([{ ...current, staffCapacity: 3 }]),
+        update,
+        query: occupiedTx(),
+      });
+      const maxStaff = mock.method(LodgingService, "getMaxStaffSlotsPerHotel", async () => ({
+        hotelName: "Hotel Real",
+        count: 3,
+      }));
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { staffCapacity: 2 },
+      });
+
+      assert.equal(res.statusCode, 409);
+      assert.equal(res.json().code, "STAFF_LODGING_EXCEED_CAPACITY");
+      assert.match(res.json().error, /Hotel Real.*3 lugares de staff/);
+      assert.equal(update.mock.callCount(), 0);
+      assert.equal(maxStaff.mock.callCount(), 1);
+    });
+
+    it("bajar staffCapacity con lugares de staff que sí caben → 200", async () => {
+      const { update } = updateSpy();
+      mockTransaction({
+        select: selectSequence([{ ...current, staffCapacity: 3 }]),
+        update,
+        query: occupiedTx(),
+      });
+      mock.method(LodgingService, "getMaxStaffSlotsPerHotel", async () => ({
+        hotelName: "Hotel Real",
+        count: 2,
+      }));
+
+      const res = await app.inject({
+        method: "PATCH",
+        url: `/api/tours/${TOUR_ID}`,
+        cookies: cookies(),
+        payload: { staffCapacity: 2 },
+      });
+
+      assert.equal(res.statusCode, 200);
     });
 
     it("capacidad vendible igual a los ocupados → 200", async () => {

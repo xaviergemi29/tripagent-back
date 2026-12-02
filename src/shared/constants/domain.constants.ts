@@ -52,6 +52,7 @@ export const CONFLICT_CODES = [
   "MAX_CAPACITY_EXCEEDS_VEHICLE",
   "SEAT_ALREADY_OCCUPIED",
   "SEAT_BLOCKED_FOR_STAFF",
+  "STAFF_LODGING_EXCEED_CAPACITY",
 ] as const;
 export type ConflictCode = (typeof CONFLICT_CODES)[number];
 
@@ -69,6 +70,11 @@ export const CONFLICT_CODE = {
    * `releasableSeatLabels`.
    */
   STAFF_SEATS_EXCEED_CAPACITY: "STAFF_SEATS_EXCEED_CAPACITY",
+  /**
+   * El cupo de staff del tour (`staffCapacity`) no alcanza para los lugares de staff ya asignados
+   * en algún hotel (hospedaje); el mensaje indica cuántos y en qué hotel.
+   */
+  STAFF_LODGING_EXCEED_CAPACITY: "STAFF_LODGING_EXCEED_CAPACITY",
   /** La reserva del Magic Link ya no espera el registro del grupo (verificación del titular). */
   REGISTRATION_CLOSED: "REGISTRATION_CLOSED",
   /**

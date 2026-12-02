@@ -160,14 +160,23 @@ export const updateLodgingRoomBodySchema = z
     message: "Indica el número de cuarto o el estado de la habitación",
   });
 
-const assignmentSchema = z.object({
-  slotIndex: z
-    .number("La cama debe ser un número")
-    .int("La cama debe ser un número entero")
-    .min(1, "La cama mínima es 1")
-    .max(LODGING_BED_LIMITS.maxCapacity, `La cama máxima es ${LODGING_BED_LIMITS.maxCapacity}`),
-  bookingPassengerId: z.uuid("El ID del pasajero debe ser un UUID válido"),
-});
+const slotIndexSchema = z
+  .number("La cama debe ser un número")
+  .int("La cama debe ser un número entero")
+  .min(1, "La cama mínima es 1")
+  .max(LODGING_BED_LIMITS.maxCapacity, `La cama máxima es ${LODGING_BED_LIMITS.maxCapacity}`);
+
+/** Lugar de un pasajero o, con `isStaff: true`, lugar del staff del tour (sin nombre). */
+const assignmentSchema = z.union([
+  z.object({
+    slotIndex: slotIndexSchema,
+    bookingPassengerId: z.uuid("El ID del pasajero debe ser un UUID válido"),
+  }),
+  z.object({
+    slotIndex: slotIndexSchema,
+    isStaff: z.literal(true, "El lugar de staff debe enviarse con isStaff: true"),
+  }),
+]);
 
 export const assignLodgingSlotsBodySchema = z
   .object({
@@ -188,7 +197,9 @@ export const assignLodgingSlotsBodySchema = z
         message: "Cada cama solo puede aparecer una vez",
       });
     }
-    const passengers = body.assignments.map((item) => item.bookingPassengerId);
+    const passengers = body.assignments.flatMap((item) =>
+      "bookingPassengerId" in item ? [item.bookingPassengerId] : [],
+    );
     if (new Set(passengers).size !== passengers.length) {
       ctx.addIssue({
         code: "custom",

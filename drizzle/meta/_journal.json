@@ -386,6 +386,13 @@
       "when": 1796183690132,
       "tag": "0054_fluffy_exodus",
       "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796185891473,
+      "tag": "0055_lumpy_doctor_doom",
+      "breakpoints": true
     }
   ]
 }

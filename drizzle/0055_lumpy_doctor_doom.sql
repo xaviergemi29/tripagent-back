@@ -1,0 +1,5 @@
+DROP INDEX "idx_room_assignments_hotel_passenger";--> statement-breakpoint
+ALTER TABLE "tour_hotel_room_assignments" ALTER COLUMN "booking_passenger_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "tour_hotel_room_assignments" ADD COLUMN "is_staff" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX "idx_room_assignments_hotel_passenger" ON "tour_hotel_room_assignments" USING btree ("hotel_id","booking_passenger_id") WHERE "tour_hotel_room_assignments"."booking_passenger_id" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "tour_hotel_room_assignments" ADD CONSTRAINT "chk_room_assignments_staff_or_passenger" CHECK (("tour_hotel_room_assignments"."is_staff" AND "tour_hotel_room_assignments"."booking_passenger_id" IS NULL) OR (NOT "tour_hotel_room_assignments"."is_staff" AND "tour_hotel_room_assignments"."booking_passenger_id" IS NOT NULL));

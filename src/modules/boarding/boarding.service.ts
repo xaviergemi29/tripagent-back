@@ -172,7 +172,7 @@ export class BoardingService {
     const roomsByPassenger = new Map<string, BoardingRoom[]>();
     for (const assignment of assignments) {
       const room = roomById.get(assignment.roomId);
-      if (!room) continue;
+      if (!room || !assignment.bookingPassengerId) continue;
       const list = roomsByPassenger.get(assignment.bookingPassengerId) ?? [];
       list.push(room);
       roomsByPassenger.set(assignment.bookingPassengerId, list);

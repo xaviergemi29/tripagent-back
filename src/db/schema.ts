@@ -829,9 +829,12 @@ export const tourHotelRoomAssignments = pgTable(
       .references(() => tourHotelRooms.id, { onDelete: "cascade" })
       .notNull(),
     slotIndex: integer("slot_index").notNull(),
-    bookingPassengerId: uuid("booking_passenger_id")
-      .references(() => bookingPassengers.id, { onDelete: "cascade" })
-      .notNull(),
+    // Nulo solo en un lugar de staff (`isStaff`); el CHECK mantiene ambos campos consistentes.
+    bookingPassengerId: uuid("booking_passenger_id").references(() => bookingPassengers.id, {
+      onDelete: "cascade",
+    }),
+    // Lugar para el staff del tour (`tours.staffCapacity`): sin nombre ni pasajero ficticio.
+    isStaff: boolean("is_staff").default(false).notNull(),
     assignedByUserId: uuid("assigned_by_user_id").references(() => agencyUsers.id, {
       onDelete: "set null",
     }),
@@ -841,8 +844,15 @@ export const tourHotelRoomAssignments = pgTable(
   },
   (table) => [
     uniqueIndex("idx_room_assignments_room_slot").on(table.roomId, table.slotIndex),
-    uniqueIndex("idx_room_assignments_hotel_passenger").on(table.hotelId, table.bookingPassengerId),
+    // Un pasajero ocupa una sola cama por hotel (los lugares de staff, con pasajero nulo, no cuentan).
+    uniqueIndex("idx_room_assignments_hotel_passenger")
+      .on(table.hotelId, table.bookingPassengerId)
+      .where(sql`${table.bookingPassengerId} IS NOT NULL`),
     index("idx_room_assignments_tour").on(table.tourId),
+    check(
+      "chk_room_assignments_staff_or_passenger",
+      sql`(${table.isStaff} AND ${table.bookingPassengerId} IS NULL) OR (NOT ${table.isStaff} AND ${table.bookingPassengerId} IS NOT NULL)`,
+    ),
   ],
 );
 

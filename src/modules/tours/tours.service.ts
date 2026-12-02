@@ -28,7 +28,8 @@ import type {
   UpdateTourBody,
 } from "./tours.schema.js";
 import { BookingService } from "../bookings/booking.service.js";
-import { TOUR_TEMPORAL_STATUS } from "../../shared/constants/domain.constants.js";
+import { CONFLICT_CODE, TOUR_TEMPORAL_STATUS } from "../../shared/constants/domain.constants.js";
+import { LodgingService } from "../lodging/lodging.service.js";
 import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
 import { getSellableCapacity, sumOccupiedSeats } from "../../shared/utils/booking-rules.util.js";
@@ -331,6 +332,18 @@ export class TourService {
           releaseStaffSeats ?? [],
           changesStaffCapacity ? restData.staffCapacity : undefined,
         );
+      }
+
+      // Lugares de staff en hospedaje (por hotel) ≤ nuevo cupo de staff. Se avisa en vez de borrar
+      // asignaciones: el operador libera primero las camas de staff sobrantes en Hospedaje.
+      if (changesStaffCapacity && restData.staffCapacity !== undefined) {
+        const maxStaffSlots = await LodgingService.getMaxStaffSlotsPerHotel(tx, id, agencyId);
+        if (maxStaffSlots && maxStaffSlots.count > restData.staffCapacity) {
+          throw new ConflictError(
+            `No puedes reducir los lugares de staff a ${restData.staffCapacity}: el hotel "${maxStaffSlots.hotelName}" tiene ${maxStaffSlots.count} lugares de staff asignados. Libéralos primero en Hospedaje.`,
+            CONFLICT_CODE.STAFF_LODGING_EXCEED_CAPACITY,
+          );
+        }
       }
 
       // Tope de la unidad asignada (2026-11-29): solo cuando el PATCH cambia la capacidad total o el

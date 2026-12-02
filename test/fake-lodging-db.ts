@@ -129,7 +129,11 @@ const clone = <T>(value: T): T => structuredClone(value);
 const UNIQUE_INDEXES: Record<string, { name: string; fields: string[]; partial?: string }[]> = {
   tour_hotel_room_assignments: [
     { name: "idx_room_assignments_room_slot", fields: ["roomId", "slotIndex"] },
-    { name: "idx_room_assignments_hotel_passenger", fields: ["hotelId", "bookingPassengerId"] },
+    {
+      name: "idx_room_assignments_hotel_passenger",
+      fields: ["hotelId", "bookingPassengerId"],
+      partial: "bookingPassengerId",
+    },
   ],
   tour_hotel_rooms: [
     {
@@ -267,6 +271,8 @@ export function createFakeLodgingDb(initial: Partial<LodgingTables> = {}) {
         const list = (Array.isArray(values) ? values : [values]).map((value) => ({
           id: randomUUID(),
           createdAt: "2026-11-22T12:00:00.000Z",
+          // Defaults de BD que el servicio no manda siempre.
+          ...(name === "tour_hotel_room_assignments" ? { isStaff: false } : {}),
           ...value,
         }));
         const commit = () => {
