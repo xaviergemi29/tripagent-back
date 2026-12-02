@@ -145,23 +145,48 @@ describe("Moneda del tour en las respuestas", () => {
     assert.equal(res.json().history[0].destinationType, "INTERNATIONAL");
   });
 
-  it("listado de viajeros: consulta y devuelve hasNationalTrips y hasInternationalTrips", async () => {
+  const mockTravelerList = (
+    travelerRows: { id: string }[],
+    statRows: Record<string, unknown>[],
+  ) => {
     const projections: Record<string, unknown>[] = [];
     mock.method(db, "select", ((fields: Record<string, unknown>) => {
       projections.push(fields);
-      return chain(
-        "total" in fields
-          ? [{ total: 1 }]
-          : [
-              {
-                id: TRAVELER_ID,
-                fullName: "Ana",
-                hasNationalTrips: true,
-                hasInternationalTrips: false,
-              },
-            ],
-      );
+      if ("total" in fields) return chain([{ total: travelerRows.length }]);
+      if ("travelerId" in fields) return chain(statRows);
+      return chain(travelerRows);
     }) as never);
+    return projections;
+  };
+
+  it("listado de viajeros: agrega los viajes en una sola consulta y devuelve los flags", async () => {
+    const OTHER_ID = "00000000-0000-4000-8000-0000000000aa";
+    const NONE_ID = "00000000-0000-4000-8000-0000000000bb";
+    const projections = mockTravelerList(
+      [
+        { id: TRAVELER_ID, fullName: "Ana" } as never,
+        { id: OTHER_ID, fullName: "Luis" } as never,
+        { id: NONE_ID, fullName: "Sin viajes" } as never,
+      ],
+      [
+        {
+          travelerId: TRAVELER_ID,
+          tripCount: 2,
+          hasNationalTrips: true,
+          hasInternationalTrips: true,
+          nextTourName: "Egipto mágico",
+          nextTourDate: "2027-03-27",
+        },
+        {
+          travelerId: OTHER_ID,
+          tripCount: 1,
+          hasNationalTrips: true,
+          hasInternationalTrips: false,
+          nextTourName: null,
+          nextTourDate: null,
+        },
+      ],
+    );
 
     const res = await app.inject({
       method: "GET",
@@ -170,12 +195,38 @@ describe("Moneda del tour en las respuestas", () => {
     });
 
     assert.equal(res.statusCode, 200);
-    const listProjection = projections.find((p) => !("total" in p)) ?? {};
-    assert.ok("hasNationalTrips" in listProjection);
-    assert.ok("hasInternationalTrips" in listProjection);
-    const [traveler] = res.json().data;
-    assert.equal(traveler.hasNationalTrips, true);
-    assert.equal(traveler.hasInternationalTrips, false);
+    // Una consulta de viajeros, una de estadísticas (no una subconsulta por fila) y el conteo.
+    assert.equal(projections.length, 3);
+    const statsProjection = projections.find((p) => "travelerId" in p) ?? {};
+    for (const key of ["tripCount", "hasNationalTrips", "hasInternationalTrips", "nextTourName"]) {
+      assert.ok(key in statsProjection, key);
+    }
+    const [both, nationalOnly, none] = res.json().data;
+    assert.deepEqual(
+      [both.tripCount, both.hasNationalTrips, both.hasInternationalTrips, both.nextTourName],
+      [2, true, true, "Egipto mágico"],
+    );
+    assert.deepEqual(
+      [nationalOnly.hasNationalTrips, nationalOnly.hasInternationalTrips],
+      [true, false],
+    );
+    // Sin viajes vigentes: ceros y flags falsos, sin reventar ni omitir al viajero.
+    assert.deepEqual(
+      [none.tripCount, none.hasNationalTrips, none.hasInternationalTrips, none.nextTourName],
+      [0, false, false, null],
+    );
+  });
+
+  it("listado de viajeros: una página vacía no consulta las estadísticas", async () => {
+    const projections = mockTravelerList([], []);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/travelers",
+      cookies: sessionCookie(app, AGENCY_A, USER_A),
+    });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json().data, []);
+    assert.equal(projections.filter((p) => "travelerId" in p).length, 0);
   });
 
   it("historial del viajero: estado temporal por viaje con el regreso y la cancelación", async () => {

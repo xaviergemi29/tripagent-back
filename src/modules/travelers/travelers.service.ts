@@ -1,4 +1,16 @@
-import { ilike, or, count, desc, eq, and, isNull, ne, sql, getTableColumns } from "drizzle-orm";
+import {
+  ilike,
+  or,
+  count,
+  desc,
+  eq,
+  and,
+  inArray,
+  isNull,
+  ne,
+  sql,
+  getTableColumns,
+} from "drizzle-orm";
 import { ConflictError } from "../../shared/errors/domain-errors.js";
 import { db } from "../../db/index.js";
 import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
@@ -22,6 +34,14 @@ async function assertPhoneAvailable(e164: string, agencyId: string, exceptId?: s
   });
   if (duplicate) throw new ConflictError(DUPLICATE_PHONE_MESSAGE);
 }
+
+type TravelerTripStats = {
+  tripCount: number;
+  nextTourName: string | null;
+  nextTourDate: string | null;
+  hasNationalTrips: boolean;
+  hasInternationalTrips: boolean;
+};
 
 /** Nombre que queda en las reservas y pagos de un viajero eliminado (anonimizado). */
 export const ANONYMIZED_TRAVELER_NAME = "Pasajero Eliminado";
@@ -49,6 +69,44 @@ export class TravelerService {
     });
   }
 
+  /**
+   * Resumen de viajes por viajero para el listado (CRM), en una sola consulta agrupada. **Un viaje
+   * cuenta** si el pasajero está `ACTIVE` en una reserva no cancelada ni borrada de un tour no
+   * borrado (titular o acompañante; incluye tours futuros y reservas aún sin pago). Los flags
+   * Nacional/Extranjero salen de `tours.destinationType`, nunca de la moneda.
+   */
+  private static async getTripStats(travelerIds: string[]) {
+    if (travelerIds.length === 0) return new Map<string, TravelerTripStats>();
+    const upcoming = sql`${tours.departureDateTime} >= CURRENT_DATE`;
+    const rows = await db
+      .select({
+        travelerId: bookingPassengers.travelerId,
+        tripCount: sql<number>`count(*)::int`.mapWith(Number),
+        hasNationalTrips: sql<boolean>`COALESCE(bool_or(${tours.destinationType} = 'NATIONAL'), false)`,
+        hasInternationalTrips: sql<boolean>`COALESCE(bool_or(${tours.destinationType} = 'INTERNATIONAL'), false)`,
+        nextTourName: sql<
+          string | null
+        >`(array_agg(${tours.title} ORDER BY ${tours.departureDateTime}) FILTER (WHERE ${upcoming}))[1]`,
+        nextTourDate: sql<
+          string | null
+        >`min(${tours.departureDateTime}) FILTER (WHERE ${upcoming})`,
+      })
+      .from(bookingPassengers)
+      .innerJoin(bookings, eq(bookings.id, bookingPassengers.bookingId))
+      .innerJoin(tours, eq(tours.id, bookings.tourId))
+      .where(
+        and(
+          inArray(bookingPassengers.travelerId, travelerIds),
+          eq(bookingPassengers.status, "ACTIVE"),
+          ne(bookings.status, "CANCELLED"),
+          isNull(bookings.deletedAt),
+          isNull(tours.deletedAt),
+        ),
+      )
+      .groupBy(bookingPassengers.travelerId);
+    return new Map(rows.map((row) => [row.travelerId, row]));
+  }
+
   static async findTravelers(query: GetTravelersQuery, agencyId: string) {
     const { search, limit, offset } = query;
 
@@ -66,68 +124,8 @@ export class TravelerService {
       searchCondition,
     );
 
-    const data = await db
-      .select({
-        ...getTableColumns(travelers),
-
-        // Mantenemos tu contador actual
-        tripCount: sql<number>`(
-          SELECT count(*)::int
-          FROM ${bookingPassengers} bp
-          JOIN ${bookings} b ON b.id = bp.booking_id
-          WHERE bp.traveler_id = "travelers"."id"
-            AND bp.status = 'ACTIVE'
-            AND b.booking_status != 'CANCELLED'
-        )`.mapWith(Number),
-
-        // NUEVO: Subquery para obtener el nombre del próximo tour
-        nextTourName: sql<string | null>`(
-          SELECT t.title
-          FROM ${bookingPassengers} bp
-          JOIN ${bookings} b ON b.id = bp.booking_id
-          JOIN ${tours} t ON t.id = b.tour_id
-          WHERE bp.traveler_id = "travelers"."id"
-            AND bp.status = 'ACTIVE'
-            AND b.booking_status != 'CANCELLED'
-            AND t.departure_date_time >= CURRENT_DATE
-          ORDER BY t.departure_date_time ASC
-          LIMIT 1
-        )`,
-
-        // NUEVO: Subquery para obtener la fecha del próximo tour
-        nextTourDate: sql<string | null>`(
-          SELECT t.departure_date_time
-          FROM ${bookingPassengers} bp
-          JOIN ${bookings} b ON b.id = bp.booking_id
-          JOIN ${tours} t ON t.id = b.tour_id
-          WHERE bp.traveler_id = "travelers"."id"
-            AND bp.status = 'ACTIVE'
-            AND b.booking_status != 'CANCELLED'
-            AND t.departure_date_time >= CURRENT_DATE
-          ORDER BY t.departure_date_time ASC
-          LIMIT 1
-        )`,
-
-        hasNationalTrips: sql<boolean>`EXISTS(
-          SELECT 1 FROM ${bookingPassengers} bp
-          JOIN ${bookings} b ON b.id = bp.booking_id
-          JOIN ${tours} t ON t.id = b.tour_id
-          WHERE bp.traveler_id = "travelers"."id"
-            AND bp.status = 'ACTIVE'
-            AND b.booking_status != 'CANCELLED'
-            AND t.destination_type = 'NATIONAL'
-        )`,
-
-        hasInternationalTrips: sql<boolean>`EXISTS(
-          SELECT 1 FROM ${bookingPassengers} bp
-          JOIN ${bookings} b ON b.id = bp.booking_id
-          JOIN ${tours} t ON t.id = b.tour_id
-          WHERE bp.traveler_id = "travelers"."id"
-            AND bp.status = 'ACTIVE'
-            AND b.booking_status != 'CANCELLED'
-            AND t.destination_type = 'INTERNATIONAL'
-        )`,
-      })
+    const rows = await db
+      .select(getTableColumns(travelers))
       .from(travelers)
       .where(whereClause)
       // `id` como desempate: con altas en el mismo instante, el orden por `offset` sería
@@ -135,6 +133,17 @@ export class TravelerService {
       .orderBy(desc(travelers.createdAt), desc(travelers.id))
       .limit(limit)
       .offset(offset);
+
+    // Una sola agregación para los viajeros de esta página (antes, 5 subconsultas por fila).
+    const stats = await TravelerService.getTripStats(rows.map((row) => row.id));
+    const data = rows.map((row) => ({
+      ...row,
+      tripCount: stats.get(row.id)?.tripCount ?? 0,
+      nextTourName: stats.get(row.id)?.nextTourName ?? null,
+      nextTourDate: stats.get(row.id)?.nextTourDate ?? null,
+      hasNationalTrips: stats.get(row.id)?.hasNationalTrips ?? false,
+      hasInternationalTrips: stats.get(row.id)?.hasInternationalTrips ?? false,
+    }));
 
     const [{ total } = { total: 0 }] = await db
       .select({ total: count() })
