@@ -355,15 +355,20 @@ export class MagicTokenService {
           agencyPhone: agency.phone,
           titularName: titular?.fullName,
           companionNames: companions,
-          passengers: activePassengers.map((p) => ({
-            name: p.traveler.fullName,
-            isTitular: p.isTitular,
-            boardingPoint: p.boardingPoint,
-            isMinor: isMinorPassenger({
-              passengerType: p.passengerType,
-              birthDate: p.traveler.birthDate,
-            }),
-          })),
+          passengers: activePassengers.map((p) => {
+            // El punto se guarda por id: se resuelve a ubicación y hora (misma regla que el pase).
+            const point = findBoardingPoint(p.boardingPoint, tour.boardingPoints ?? []);
+            return {
+              name: p.traveler.fullName,
+              isTitular: p.isTitular,
+              boardingPoint: p.boardingPoint,
+              boardingPointDetails: point ? { location: point.location, time: point.time } : null,
+              isMinor: isMinorPassenger({
+                passengerType: p.passengerType,
+                birthDate: p.traveler.birthDate,
+              }),
+            };
+          }),
           // Aviso de menores (Art. 58, fr. X Ter, LGT) en "Métodos y opciones de pago".
           hasMinors: activePassengers.some((p) =>
             isMinorPassenger({ passengerType: p.passengerType, birthDate: p.traveler.birthDate }),

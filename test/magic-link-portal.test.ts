@@ -571,6 +571,26 @@ describe("Magic Link: solo muestra a los pasajeros vigentes (ACTIVE)", () => {
     assert.equal(data.booking.depositAmount, 1000); // $500 × 2 lugares
   });
 
+  it("PENDING_PAYMENT: resuelve el id guardado del punto a ubicación y hora", async () => {
+    const token = tokenWithGroup("PENDING", "PENDING", 2, [
+      { ...titular, boardingPoint: "bp-1" },
+      { ...activeCompanion, boardingPoint: "bp-9" },
+    ]);
+    token.tour.boardingPoints = [{ id: "bp-1", location: "Plaza", time: "06:00" }] as never;
+    mock.method(db.query.magicTokens, "findFirst", (async () => token) as never);
+
+    const { data } = (
+      await app.inject({ method: "GET", url: "/api/magic-tokens/tok/validate" })
+    ).json();
+
+    assert.deepEqual(data.booking.passengers[0].boardingPointDetails, {
+      location: "Plaza",
+      time: "06:00",
+    });
+    // Un id que ya no existe en el tour no inventa datos.
+    assert.equal(data.booking.passengers[1].boardingPointDetails, null);
+  });
+
   it("PENDING_PAYMENT: excluye al acompañante cancelado; anticipo = depósito × numberPassengers", async () => {
     // Titular transferido + acompañante dado de baja: el grupo queda en un solo viajero.
     const token = tokenWithGroup("PENDING", "PENDING", 1, [titular, cancelledMinor]);
