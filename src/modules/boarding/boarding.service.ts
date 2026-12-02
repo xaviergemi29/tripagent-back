@@ -6,7 +6,6 @@ import {
   tourHotelRoomAssignments,
   tourHotelRooms,
   tourHotels,
-  tours,
 } from "../../db/schema.js";
 import { NotFoundError } from "../../shared/errors/domain-errors.js";
 import { findBoardingPoint } from "../../shared/utils/boarding-point.util.js";
@@ -240,54 +239,6 @@ export class BoardingService {
     });
 
     return { boardingPoints, rows, hasMinors: rows.some((row) => row.isMinor) };
-  }
-
-  /** Tour de la agencia de la sesión (404 si es ajeno o está borrado). */
-  static async findAgencyTour(tourId: string, agencyId: string): Promise<BoardingTour> {
-    const tour = await db.query.tours.findFirst({
-      where: and(eq(tours.id, tourId), eq(tours.agencyId, agencyId), isNull(tours.deletedAt)),
-      columns: {
-        id: true,
-        agencyId: true,
-        price: true,
-        depositPerPerson: true,
-        departureDateTime: true,
-        returnDate: true,
-        cancelledAt: true,
-        boardingPoints: true,
-      },
-    });
-    if (!tour) throw new NotFoundError("Tour no encontrado");
-    return tour;
-  }
-
-  /** Lista del Centro de Control (con sesión): identifica a cada pasajero por su `travelerId`. */
-  static async getPanelList(tourId: string, agencyId: string, now: Date = new Date()) {
-    const tour = await BoardingService.findAgencyTour(tourId, agencyId);
-    const { boardingPoints, rows, hasMinors } = await BoardingService.loadRows(tour);
-    return {
-      canMarkBoarding: canMarkBoarding(tour, now),
-      hasMinors,
-      temporalStatus: getTourTemporalStatus(
-        tour.departureDateTime,
-        tour.cancelledAt,
-        tour.returnDate,
-        now,
-      ),
-      boardingPoints,
-      passengers: rows.map((row) => ({
-        travelerId: row.travelerId,
-        fullName: row.fullName,
-        holderName: row.holderName,
-        isTitular: row.isTitular,
-        passengerType: row.passengerType,
-        seatLabel: row.seatLabel,
-        boardingPointCode: row.boardingPointCode,
-        rooms: row.rooms,
-        boardedAt: row.boardedAt,
-        isMinor: row.isMinor,
-      })),
-    };
   }
 
   /**

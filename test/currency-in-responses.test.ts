@@ -278,7 +278,7 @@ describe("Moneda del tour en las respuestas", () => {
     assert.equal("cancelledAt" in body.history[0], false);
   });
 
-  it("manifiesto: incluye la moneda del tour", async () => {
+  it("detalle del tour: incluye la moneda del tour", async () => {
     mock.method(db.query.tours, "findFirst", (async () => ({
       id: TOUR_ID,
       agencyId: AGENCY_A,
@@ -286,12 +286,13 @@ describe("Moneda del tour en las respuestas", () => {
       departureDateTime: "2026-12-20",
       currency: "USD",
       boardingPoints: [],
+      vehicleId: null,
     })) as never);
-    mock.method(db.query.bookings, "findMany", (async () => []) as never);
+    mock.method(db, "select", (() => chain([])) as never);
 
     const res = await app.inject({
       method: "GET",
-      url: `/api/manifest/${TOUR_ID}/`,
+      url: `/api/tours/${TOUR_ID}`,
       cookies: sessionCookie(app, AGENCY_A, USER_A),
     });
 

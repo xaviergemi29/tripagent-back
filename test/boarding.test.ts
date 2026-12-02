@@ -10,11 +10,9 @@ import {
 } from "../src/shared/utils/staff-share.util.js";
 import {
   AGENCY_A,
-  USER_A,
   chain,
   createTestApp,
   rowMatches,
-  sessionCookie,
   staffHeaders,
   type TestApp,
 } from "./helpers.js";
@@ -154,240 +152,6 @@ function mockUpdate(returned: Record<string, unknown>[]) {
   return calls;
 }
 
-describe("Pase de lista: Centro de Control (con sesión)", () => {
-  let app: TestApp;
-  before(async () => {
-    app = await createTestApp();
-  });
-  after(async () => {
-    await app.close();
-  });
-  afterEach(() => mock.restoreAll());
-
-  const cookies = () => sessionCookie(app, AGENCY_A, USER_A);
-  const patch = (boarded: unknown, travelerId = TRAVELER_ID) =>
-    app.inject({
-      method: "PATCH",
-      url: `/api/tours/${TOUR_ID}/passengers/${travelerId}/boarding`,
-      cookies: cookies(),
-      payload: { boarded },
-    });
-
-  it("401 sin sesión", async () => {
-    const res = await app.inject({ method: "GET", url: `/api/tours/${TOUR_ID}/boarding` });
-    assert.equal(res.statusCode, 401);
-  });
-
-  it("GET: lista con titular, punto de abordaje, asiento, habitación y abordaje", async () => {
-    mockReads();
-    const res = await app.inject({
-      method: "GET",
-      url: `/api/tours/${TOUR_ID}/boarding`,
-      cookies: cookies(),
-    });
-    assert.equal(res.statusCode, 200);
-    const data = res.json().data;
-    assert.equal(data.canMarkBoarding, true);
-    assert.equal(data.temporalStatus, "PRÓXIMO");
-    assert.deepEqual(data.passengers[0], {
-      travelerId: TRAVELER_ID,
-      fullName: "Mariana Ruiz",
-      holderName: "Mariana Ruiz",
-      isTitular: true,
-      passengerType: "ADULT",
-      seatLabel: "4",
-      boardingPointCode: "P1",
-      rooms: [
-        {
-          hotelName: "Hotel Sierra",
-          roomNumber: "102",
-          matrimonialBeds: 1,
-          singleBeds: 0,
-          typeIndex: 2,
-        },
-      ],
-      boardedAt: null,
-      isMinor: false,
-    });
-    // Diego es CHILD: la lista avisa de menores sin exponer su fecha de nacimiento.
-    assert.equal(data.hasMinors, true);
-    assert.equal(data.passengers[1].isMinor, true);
-    assert.equal(data.passengers[1].holderName, "Mariana Ruiz");
-    assert.equal(data.passengers[1].boardedAt, "2099-03-10T12:00:00.000Z");
-  });
-
-  it("GET: typeIndex se cuenta por configuración de camas dentro de cada hotel", async () => {
-    const roomRow = (
-      roomId: string,
-      hotelId: string,
-      matrimonialBeds: number,
-      singleBeds: number,
-    ): RoomRow => ({
-      roomId,
-      hotelId,
-      hotelName: hotelId === "h1" ? "Hotel Sierra" : "Hotel Mar",
-      roomNumber: null,
-      matrimonialBeds,
-      singleBeds,
-    });
-    mockReads(
-      tourRow(),
-      [
-        roomRow("r1", "h1", 0, 3),
-        roomRow("r2", "h1", 0, 2),
-        roomRow("r3", "h1", 0, 3),
-        roomRow("r4", "h2", 0, 3),
-      ],
-      [
-        { roomId: "r3", bookingPassengerId: "bp-row-mariana" },
-        { roomId: "r4", bookingPassengerId: "bp-row-mariana" },
-        { roomId: "r2", bookingPassengerId: "bp-row-diego" },
-      ],
-    );
-    const res = await app.inject({
-      method: "GET",
-      url: `/api/tours/${TOUR_ID}/boarding`,
-      cookies: cookies(),
-    });
-    assert.equal(res.statusCode, 200);
-    const [mariana, diego] = res.json().data.passengers;
-    assert.deepEqual(
-      mariana.rooms.map((r: Record<string, unknown>) => [
-        r.hotelName,
-        r.matrimonialBeds,
-        r.singleBeds,
-        r.typeIndex,
-      ]),
-      [
-        ["Hotel Sierra", 0, 3, 2], // la 2.ª de 3 individuales en Sierra (r2 es otra configuración)
-        ["Hotel Mar", 0, 3, 1], // el conteo reinicia en cada hotel
-      ],
-    );
-    assert.deepEqual(
-      diego.rooms.map((r: Record<string, unknown>) => [
-        r.matrimonialBeds,
-        r.singleBeds,
-        r.typeIndex,
-      ]),
-      [[0, 2, 1]],
-    );
-  });
-
-  it("GET de un tour ajeno → 404", async () => {
-    mockReads(tourRow({ agencyId: "otra-agencia" }));
-    const res = await app.inject({
-      method: "GET",
-      url: `/api/tours/${TOUR_ID}/boarding`,
-      cookies: cookies(),
-    });
-    assert.equal(res.statusCode, 404);
-  });
-
-  it("marca el abordaje con la hora y el operador; el WHERE exige tour, agencia y pasajero ACTIVE", async () => {
-    mockReads();
-    const calls = mockUpdate([
-      {
-        bookingPassengerId: "bp-row-mariana",
-        travelerId: TRAVELER_ID,
-        boardedAt: "2099-03-10T12:30:00.000Z",
-      },
-    ]);
-    const res = await patch(true);
-
-    assert.equal(res.statusCode, 200);
-    assert.deepEqual(res.json().data, {
-      travelerId: TRAVELER_ID,
-      boardedAt: "2099-03-10T12:30:00.000Z",
-    });
-    assert.equal(calls.length, 1);
-    assert.equal(typeof calls[0]!.values.boardedAt, "string");
-    assert.equal(calls[0]!.values.boardedByUserId, USER_A);
-
-    // Aislamiento (IDOR): el UPDATE filtra por el viajero, su estado y las reservas del tour de la
-    // agencia de la sesión (no canceladas ni borradas).
-    const { sql, params } = dialect.sqlToQuery(calls[0]!.where);
-    assert.match(sql, /"traveler_id" = \$\d/);
-    assert.match(sql, /"status" = \$\d/);
-    assert.match(sql, /"booking_id" in \(select/);
-    assert.match(sql, /"deleted_at" is null/);
-    for (const value of [TRAVELER_ID, "ACTIVE", TOUR_ID, AGENCY_A, "CANCELLED"]) {
-      assert.ok(params.includes(value), `el WHERE debe incluir ${value}`);
-    }
-  });
-
-  it("marcar y desmarcar solo escribe boardedAt / boardedByUserId (+ updatedAt): nunca bookings.status ni dinero (sin NO_SHOW)", async () => {
-    mockReads();
-    const calls = mockUpdate([
-      { bookingPassengerId: "bp-row-mariana", travelerId: TRAVELER_ID, boardedAt: null },
-    ]);
-    const insertSpy = mock.method(db, "insert", (() => {
-      throw new Error("el pase de lista no inserta");
-    }) as never);
-    for (const boarded of [true, false]) {
-      assert.equal((await patch(boarded)).statusCode, 200);
-    }
-    assert.equal(calls.length, 2);
-    for (const call of calls) {
-      assert.deepEqual(Object.keys(call.values).sort(), [
-        "boardedAt",
-        "boardedByUserId",
-        "updatedAt",
-      ]);
-    }
-    assert.equal(insertSpy.mock.callCount(), 0);
-  });
-
-  it("desmarcar limpia la hora y el operador", async () => {
-    mockReads();
-    const calls = mockUpdate([
-      { bookingPassengerId: "bp-row-mariana", travelerId: TRAVELER_ID, boardedAt: null },
-    ]);
-    const res = await patch(false);
-    assert.equal(res.statusCode, 200);
-    assert.equal(calls[0]!.values.boardedAt, null);
-    assert.equal(calls[0]!.values.boardedByUserId, null);
-  });
-
-  it("un pasajero de otro tour, dado de baja o de una reserva cancelada → 404 (el UPDATE no encuentra fila)", async () => {
-    mockReads();
-    mockUpdate([]);
-    const res = await patch(true, "99999999-9999-4999-8999-999999999999");
-    assert.equal(res.statusCode, 404);
-    assert.match(res.json().error, /Pasajero no encontrado/);
-  });
-
-  it("409 en un tour FINALIZADO o CANCELADO, sin escribir", async () => {
-    for (const overrides of [
-      { departureDateTime: "2020-01-10", returnDate: "2020-01-12" },
-      { cancelledAt: "2099-01-01T00:00:00Z" },
-    ]) {
-      mockReads(tourRow(overrides));
-      const calls = mockUpdate([]);
-      const res = await patch(true);
-      assert.equal(res.statusCode, 409);
-      assert.equal(calls.length, 0);
-      mock.restoreAll();
-    }
-  });
-
-  it("400 sin `boarded` booleano", async () => {
-    const res = await patch("sí");
-    assert.equal(res.statusCode, 400);
-  });
-
-  it("402 con la agencia en Modo Solo Lectura", async () => {
-    const readOnlyApp = await createTestApp({ isAgencyReadOnly: async () => true });
-    const res = await readOnlyApp.inject({
-      method: "PATCH",
-      url: `/api/tours/${TOUR_ID}/passengers/${TRAVELER_ID}/boarding`,
-      cookies: sessionCookie(readOnlyApp, AGENCY_A, USER_A),
-      payload: { boarded: true },
-    });
-    assert.equal(res.statusCode, 402);
-    await readOnlyApp.close();
-  });
-});
-
 describe("Pase de lista: enlace de staff (sin sesión)", () => {
   let app: TestApp;
   before(async () => {
@@ -453,6 +217,63 @@ describe("Pase de lista: enlace de staff (sin sesión)", () => {
     assert.ok(!res.body.includes(TRAVELER_ID));
     assert.ok(!res.body.includes("bp-row-mariana"));
     assert.equal("travelerId" in data.passengers[0], false);
+  });
+
+  it("GET /boarding: typeIndex se cuenta por configuración de camas dentro de cada hotel", async () => {
+    const roomRow = (
+      roomId: string,
+      hotelId: string,
+      matrimonialBeds: number,
+      singleBeds: number,
+    ): RoomRow => ({
+      roomId,
+      hotelId,
+      hotelName: hotelId === "h1" ? "Hotel Sierra" : "Hotel Mar",
+      roomNumber: null,
+      matrimonialBeds,
+      singleBeds,
+    });
+    mockReads(
+      tourRow(),
+      [
+        roomRow("r1", "h1", 0, 3),
+        roomRow("r2", "h1", 0, 2),
+        roomRow("r3", "h1", 0, 3),
+        roomRow("r4", "h2", 0, 3),
+      ],
+      [
+        { roomId: "r3", bookingPassengerId: "bp-row-mariana" },
+        { roomId: "r4", bookingPassengerId: "bp-row-mariana" },
+        { roomId: "r2", bookingPassengerId: "bp-row-diego" },
+      ],
+    );
+    const res = await app.inject({
+      method: "GET",
+      url: `/api/public/staff-share/${TOKEN}/boarding`,
+      headers: staffHeaders(TOKEN, PIN),
+    });
+    assert.equal(res.statusCode, 200);
+    const [mariana, diego] = res.json().data.passengers;
+    assert.deepEqual(
+      mariana.rooms.map((r: Record<string, unknown>) => [
+        r.hotelName,
+        r.matrimonialBeds,
+        r.singleBeds,
+        r.typeIndex,
+      ]),
+      [
+        ["Hotel Sierra", 0, 3, 2], // la 2.ª de 3 individuales en Sierra (r2 es otra configuración)
+        ["Hotel Mar", 0, 3, 1], // el conteo reinicia en cada hotel
+      ],
+    );
+    assert.deepEqual(
+      diego.rooms.map((r: Record<string, unknown>) => [
+        r.matrimonialBeds,
+        r.singleBeds,
+        r.typeIndex,
+      ]),
+      [[0, 2, 1]],
+    );
   });
 
   it("marca con la clave del enlace: escribe la fila de ESE pasajero sin operador", async () => {

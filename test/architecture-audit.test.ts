@@ -396,11 +396,11 @@ describe("Auditoría 2026-11-15", () => {
       assert.deepEqual(res.json(), { error: "Tour no encontrado" });
     });
 
-    it("GET /manifest/:id de otra agencia → 404", async () => {
+    it("GET /tours/:id de otra agencia → 404", async () => {
       mock.method(db.query.tours, "findFirst", (async () => undefined) as never);
       const res = await app.inject({
         method: "GET",
-        url: `/api/manifest/${TOUR_B}/`,
+        url: `/api/tours/${TOUR_B}`,
         cookies: cookiesA(),
       });
       assert.equal(res.statusCode, 404);

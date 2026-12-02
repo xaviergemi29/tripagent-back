@@ -26,11 +26,9 @@ import fastifyStatic from "@fastify/static";
 import { vehicleRoutes } from "./modules/vehicles/vehicles.routes.js";
 import { vehicleTemplateRoutes } from "./modules/vehicle-templates/vehicle-templates.routes.js";
 import { tourSeatsRoutes } from "./modules/tour-seats/tour-seats.routes.js";
-import { tourManifestRoutes } from "./modules/tour-manifest/tour-manifest.routes.js";
 import { notificationRoutes } from "./modules/notifications/notifications.routes.js";
 import { lodgingRoutes } from "./modules/lodging/lodging.routes.js";
 import { staffSharePublicRoutes } from "./modules/staff-share/staff-share.routes.js";
-import { boardingRoutes } from "./modules/boarding/boarding.routes.js";
 import rateLimit from "@fastify/rate-limit";
 import {
   resolveCorsOrigin,
@@ -311,11 +309,9 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
   await app.register(vehicleRoutes, { prefix: "/api/vehicles" });
   await app.register(vehicleTemplateRoutes, { prefix: "/api/vehicle-templates" });
   await app.register(tourSeatsRoutes, { prefix: "/api/seats" });
-  await app.register(tourManifestRoutes, { prefix: "/api/manifest" });
   await app.register(notificationRoutes, { prefix: "/api/notifications" });
   await app.register(lodgingRoutes, { prefix: "/api/lodging" });
   await app.register(staffSharePublicRoutes, { prefix: "/api/public/staff-share" });
-  await app.register(boardingRoutes, { prefix: "/api/tours" });
 
   return app;
 };
