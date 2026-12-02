@@ -393,6 +393,13 @@
       "when": 1796185891473,
       "tag": "0055_lumpy_doctor_doom",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1796228961530,
+      "tag": "0056_strong_lady_ursula",
+      "breakpoints": true
     }
   ]
 }

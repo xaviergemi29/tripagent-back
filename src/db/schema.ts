@@ -329,6 +329,9 @@ export const tours = pgTable(
     // la lista de pasajeros para el coordinador, sin cuenta. Nulo = enlace desactivado. Regenerarlo
     // invalida el anterior. La vigencia se calcula (`getStaffShareExpiresAt`), no se guarda.
     staffShareToken: text("staff_share_token"),
+    // PIN de 4 dígitos del enlace vigente (regla 26): lo ve el operador y lo teclea el coordinador
+    // para ver teléfonos y saldos. Se reemplaza al regenerar y se limpia al desactivar.
+    staffSharePin: text("staff_share_pin"),
     // Último operador que creó o regeneró el enlace (auditoría por operador, sección G).
     staffShareTokenCreatedByUserId: uuid("staff_share_token_created_by_user_id").references(
       () => agencyUsers.id,

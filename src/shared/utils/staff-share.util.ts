@@ -44,13 +44,19 @@ export const isStaffShareExpired = (expiresAt: Date, now: Date = new Date()): bo
 
 /** Resumen del enlace para el Centro de Control (`staffShare` del dashboard), o `null` sin token. */
 export const describeStaffShare = (
-  tour: { staffShareToken: string | null; departureDateTime: string; returnDate: string | null },
+  tour: {
+    staffShareToken: string | null;
+    staffSharePin: string | null;
+    departureDateTime: string;
+    returnDate: string | null;
+  },
   now: Date = new Date(),
-): { token: string; expiresAt: string; isExpired: boolean } | null => {
+): { token: string; pin: string | null; expiresAt: string; isExpired: boolean } | null => {
   if (!tour.staffShareToken) return null;
   const expiresAt = getStaffShareExpiresAt(tour.departureDateTime, tour.returnDate);
   return {
     token: tour.staffShareToken,
+    pin: tour.staffSharePin,
     expiresAt: expiresAt.toISOString(),
     isExpired: isStaffShareExpired(expiresAt, now),
   };
@@ -71,3 +77,13 @@ export const buildBoardingKey = (token: string, bookingPassengerId: string): str
 export const boardingKeySchema = z
   .string()
   .regex(new RegExp(`^[A-Za-z0-9_-]{${BOARDING_KEY_LENGTH}}$`));
+
+/**
+ * Clave opaca de la reserva dentro de un enlace de staff (agrupa a titular y acompañantes sin
+ * exponer el id): HMAC-SHA256 con el token y un prefijo de dominio distinto al de `boardingKey`.
+ */
+export const buildGroupKey = (token: string, bookingId: string): string =>
+  createHmac("sha256", token)
+    .update(`group:${bookingId}`)
+    .digest("base64url")
+    .slice(0, BOARDING_KEY_LENGTH);

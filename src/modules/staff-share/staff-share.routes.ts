@@ -1,6 +1,6 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { getStaffShareParamsSchema } from "./staff-share.schema.js";
+import { getStaffShareParamsSchema, verifyStaffPinBodySchema } from "./staff-share.schema.js";
 import {
   publicBoardingParamsSchema,
   publicBoardingPassengerParamsSchema,
@@ -8,6 +8,12 @@ import {
 } from "../boarding/boarding.schema.js";
 import { StaffShareService } from "./staff-share.service.js";
 import { RATE_LIMITS } from "../../shared/security/rate-limits.js";
+import { STAFF_TOKEN_HEADER } from "../../shared/security/staff-access-token.js";
+
+const getStaffAccessToken = (request: FastifyRequest): string | undefined => {
+  const header = request.headers[STAFF_TOKEN_HEADER];
+  return (Array.isArray(header) ? header[0] : header)?.trim() || undefined;
+};
 
 /**
  * Enlace de staff público (sin sesión; regla 26 de `../CLAUDE.md`). Prefijo: /api/public/staff-share.
@@ -21,6 +27,19 @@ export async function staffSharePublicRoutes(app: FastifyInstance) {
     reply.header("X-Robots-Tag", "noindex, nofollow");
   });
 
+  // PIN de 4 dígitos del enlace: 200 `{ staffAccessToken, expiresAt }` o 401 `STAFF_PIN_MISMATCH`.
+  server.post(
+    "/:token/verify-pin",
+    {
+      config: { rateLimit: RATE_LIMITS.verifyStaffPin },
+      schema: { params: getStaffShareParamsSchema, body: verifyStaffPinBodySchema },
+    },
+    async (request, reply) => {
+      const data = await StaffShareService.verifyPin(request.params.token, request.body.pin);
+      return reply.status(200).send({ data });
+    },
+  );
+
   server.get(
     "/:token",
     {
@@ -28,7 +47,10 @@ export async function staffSharePublicRoutes(app: FastifyInstance) {
       schema: { params: getStaffShareParamsSchema },
     },
     async (request, reply) => {
-      const data = await StaffShareService.getPublicView(request.params.token);
+      const data = await StaffShareService.getPublicView(
+        request.params.token,
+        getStaffAccessToken(request),
+      );
       return reply.status(200).send({ data });
     },
   );
@@ -42,7 +64,10 @@ export async function staffSharePublicRoutes(app: FastifyInstance) {
       schema: { params: publicBoardingParamsSchema },
     },
     async (request, reply) => {
-      const data = await StaffShareService.getPublicBoarding(request.params.token);
+      const data = await StaffShareService.getPublicBoarding(
+        request.params.token,
+        getStaffAccessToken(request),
+      );
       return reply.status(200).send({ data });
     },
   );
@@ -58,6 +83,7 @@ export async function staffSharePublicRoutes(app: FastifyInstance) {
         request.params.token,
         request.params.boardingKey,
         request.body.boarded,
+        getStaffAccessToken(request),
       );
       return reply.status(200).send({ data });
     },

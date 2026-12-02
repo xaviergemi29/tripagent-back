@@ -15,6 +15,7 @@ import {
   createTestApp,
   rowMatches,
   sessionCookie,
+  staffHeaders,
   type TestApp,
 } from "./helpers.js";
 
@@ -26,6 +27,7 @@ import {
 const TOUR_ID = "e1e1e1e1-e1e1-4e1e-8e1e-e1e1e1e1e1e1";
 const TRAVELER_ID = "f1f1f1f1-f1f1-4f1f-8f1f-f1f1f1f1f1f1";
 const TOKEN = "A".repeat(STAFF_SHARE_TOKEN_LENGTH);
+const PIN = "4821";
 const OTHER_TOKEN = "B".repeat(STAFF_SHARE_TOKEN_LENGTH);
 const dialect = new PgDialect();
 
@@ -35,6 +37,8 @@ const tourRow = (overrides: Record<string, unknown> = {}) => ({
   deletedAt: null,
   cancelledAt: null,
   staffShareToken: TOKEN,
+  staffSharePin: PIN,
+  currency: "MXN",
   title: "Huasteca Potosina",
   price: 1000,
   depositPerPerson: 500,
@@ -57,6 +61,7 @@ const tourRow = (overrides: Record<string, unknown> = {}) => ({
 
 const bookingRows = () => [
   {
+    id: "booking-1",
     totalPrice: 2000,
     amountPaid: 1000,
     magicToken: { numberPassengers: 2 },
@@ -400,7 +405,30 @@ describe("Pase de lista: enlace de staff (sin sesión)", () => {
       method: "PATCH",
       url: `/api/public/staff-share/${token}/boarding/${key}`,
       payload: { boarded },
+      headers: staffHeaders(token, PIN),
     });
+
+  it("sin X-Staff-Token o con uno inválido: 401 STAFF_TOKEN_INVALID y no escribe", async () => {
+    mockReads();
+    const calls = mockUpdate([]);
+    const key = keyOf("bp-row-mariana");
+    const url = `/api/public/staff-share/${TOKEN}/boarding`;
+    const attempts = [
+      app.inject({ method: "PATCH", url: `${url}/${key}`, payload: { boarded: true } }),
+      app.inject({ method: "GET", url }),
+      app.inject({
+        method: "PATCH",
+        url: `${url}/${key}`,
+        payload: { boarded: true },
+        headers: staffHeaders(TOKEN, "0000"),
+      }),
+    ];
+    for (const res of await Promise.all(attempts)) {
+      assert.equal(res.statusCode, 401);
+      assert.equal(res.json().code, "STAFF_TOKEN_INVALID");
+    }
+    assert.equal(calls.length, 0);
+  });
 
   it("la clave es opaca, estable por enlace y distinta entre enlaces", () => {
     const key = keyOf("bp-row-mariana");
@@ -415,6 +443,7 @@ describe("Pase de lista: enlace de staff (sin sesión)", () => {
     const res = await app.inject({
       method: "GET",
       url: `/api/public/staff-share/${TOKEN}/boarding`,
+      headers: staffHeaders(TOKEN, PIN),
     });
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers["cache-control"], "no-store");
@@ -514,6 +543,7 @@ describe("Pase de lista: enlace de staff (sin sesión)", () => {
     const view = await app.inject({
       method: "GET",
       url: `/api/public/staff-share/${TOKEN}/boarding`,
+      headers: staffHeaders(TOKEN, PIN),
     });
     assert.equal(view.statusCode, 200);
     assert.equal(view.json().data.canMarkBoarding, false);
@@ -528,6 +558,7 @@ describe("Pase de lista: enlace de staff (sin sesión)", () => {
     const view = await app.inject({
       method: "GET",
       url: `/api/public/staff-share/${TOKEN}/boarding`,
+      headers: staffHeaders(TOKEN, PIN),
     });
     if (view.statusCode === 200) {
       assert.equal(view.json().data.canMarkBoarding, false);

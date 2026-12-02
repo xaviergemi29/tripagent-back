@@ -48,6 +48,19 @@ export const RATE_LIMITS = {
       return `${getClientIp(request)}|${token}`;
     },
   },
+  /**
+   * PIN del enlace de staff (4 dígitos = 10 000 combinaciones): 10 intentos cada 10 min por IP del
+   * visitante + token del enlace.
+   */
+  verifyStaffPin: {
+    max: 10,
+    timeWindow: 10 * MINUTE,
+    keyGenerator: (request: FastifyRequest) => {
+      const params = request.params as { token?: unknown } | undefined;
+      const token = typeof params?.token === "string" ? params.token : "";
+      return `${getClientIp(request)}|${token}`;
+    },
+  },
   /** Búsqueda de viajero por teléfono (enumeración de clientes de la agencia). */
   lookupTraveler: { max: 20, timeWindow: 10 * MINUTE },
   /**

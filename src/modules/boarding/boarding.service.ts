@@ -50,6 +50,12 @@ export interface BoardingRoom {
 /** Fila interna: cada ruta elige qué campos publica (el enlace de staff no expone ids). */
 export interface BoardingRow {
   bookingPassengerId: string;
+  bookingId: string;
+  /** WhatsApp E.164 del viajero y del titular (solo el enlace de staff con PIN los publica). */
+  phone: string | null;
+  holderPhone: string | null;
+  /** Saldo pendiente de la reserva (total − pagado, nunca negativo). */
+  bookingBalance: number;
   travelerId: string;
   fullName: string;
   /** Titular actual de la reserva (el propio pasajero si es el titular). */
@@ -98,10 +104,10 @@ export class BoardingService {
           ne(bookings.status, "CANCELLED"),
           isNull(bookings.deletedAt),
         ),
-        columns: { totalPrice: true, amountPaid: true },
+        columns: { id: true, totalPrice: true, amountPaid: true },
         with: {
           magicToken: { columns: { numberPassengers: true } },
-          traveler: { columns: { fullName: true } },
+          traveler: { columns: { fullName: true, whatsappPhone: true } },
           passengers: {
             where: eq(bookingPassengers.status, "ACTIVE"),
             columns: {
@@ -113,7 +119,9 @@ export class BoardingService {
               passengerType: true,
               boardedAt: true,
             },
-            with: { traveler: { columns: { fullName: true, birthDate: true } } },
+            with: {
+              traveler: { columns: { fullName: true, birthDate: true, whatsappPhone: true } },
+            },
           },
         },
       }),
@@ -202,6 +210,10 @@ export class BoardingService {
       );
       return booking.passengers.map((passenger) => ({
         bookingPassengerId: passenger.id,
+        bookingId: booking.id,
+        phone: passenger.traveler.whatsappPhone ?? null,
+        holderPhone: booking.traveler?.whatsappPhone ?? null,
+        bookingBalance: Math.max(0, Number(booking.totalPrice) - Number(booking.amountPaid)),
         travelerId: passenger.travelerId,
         fullName: passenger.traveler.fullName,
         holderName: booking.traveler?.fullName ?? passenger.traveler.fullName,

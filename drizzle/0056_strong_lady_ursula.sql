@@ -1,0 +1,1 @@
+ALTER TABLE "tours" ADD COLUMN "staff_share_pin" text;

@@ -1,7 +1,21 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { tourBlockedSeats, tours } from "../../db/schema.js";
-import { ConflictError, NotFoundError } from "../../shared/errors/domain-errors.js";
+import {
+  ConflictError,
+  NotFoundError,
+  UnauthorizedError,
+} from "../../shared/errors/domain-errors.js";
+import {
+  STAFF_PIN_MISMATCH_CODE,
+  STAFF_PIN_MISMATCH_MESSAGE,
+  STAFF_TOKEN_INVALID_CODE,
+  STAFF_TOKEN_INVALID_MESSAGE,
+  createStaffAccessToken,
+  generateStaffPin,
+  isStaffPinMatch,
+  verifyStaffAccessToken,
+} from "../../shared/security/staff-access-token.js";
 import { isAgencyReadOnly } from "../../shared/utils/subscription.util.js";
 import {
   BoardingService,
@@ -16,6 +30,7 @@ import {
   STAFF_SHARE_UNAVAILABLE_MESSAGE,
   boardingKeySchema,
   buildBoardingKey,
+  buildGroupKey,
   generateStaffShareToken,
   getStaffShareExpiresAt,
   isStaffShareExpired,
@@ -58,11 +73,13 @@ export class StaffShareService {
       assertTourNotInAuditMode(tour);
 
       const token = generateStaffShareToken();
+      const pin = generateStaffPin();
       const now = new Date().toISOString();
       await tx
         .update(tours)
         .set({
           staffShareToken: token,
+          staffSharePin: pin,
           staffShareTokenCreatedByUserId: userId,
           updatedByUserId: userId,
           updatedAt: now,
@@ -71,6 +88,7 @@ export class StaffShareService {
 
       return {
         token,
+        pin,
         expiresAt: getStaffShareExpiresAt(tour.departureDateTime, tour.returnDate).toISOString(),
       };
     });
@@ -83,7 +101,12 @@ export class StaffShareService {
   static async disable(tourId: string, agencyId: string, userId: string) {
     const [updated] = await db
       .update(tours)
-      .set({ staffShareToken: null, updatedByUserId: userId, updatedAt: new Date().toISOString() })
+      .set({
+        staffShareToken: null,
+        staffSharePin: null,
+        updatedByUserId: userId,
+        updatedAt: new Date().toISOString(),
+      })
       .where(and(eq(tours.id, tourId), eq(tours.agencyId, agencyId), isNull(tours.deletedAt)))
       .returning({ id: tours.id });
     if (!updated) throw new NotFoundError("Tour no encontrado");
@@ -115,6 +138,8 @@ export class StaffShareService {
         id: true,
         agencyId: true,
         title: true,
+        currency: true,
+        staffSharePin: true,
         price: true,
         depositPerPerson: true,
         departureDateTime: true,
@@ -160,11 +185,17 @@ export class StaffShareService {
 
   /**
    * Pasajeros del enlace: sin ids internos; cada uno lleva una `boardingKey` opaca derivada del token
-   * para marcar su abordaje. Sin montos, teléfonos, correos ni contactos (LFPDPPP, regla 25).
+   * para marcar su abordaje. Con PIN validado: teléfono propio y del titular y saldo de la reserva;
+   * nunca correos, fechas de nacimiento, contactos de emergencia ni ids (LFPDPPP, regla 25).
    */
-  private static toPublicPassengers(rows: BoardingRow[], token: string) {
+  private static toPublicPassengers(rows: BoardingRow[], token: string, currency: "MXN" | "USD") {
     return rows.map((row) => ({
       boardingKey: buildBoardingKey(token, row.bookingPassengerId),
+      groupKey: buildGroupKey(token, row.bookingId),
+      phone: row.phone,
+      holderPhone: row.holderPhone,
+      currency,
+      bookingBalance: row.bookingBalance,
       seatLabel: row.seatLabel,
       fullName: row.fullName,
       holderName: row.holderName,
@@ -187,11 +218,65 @@ export class StaffShareService {
   }
 
   /**
-   * Vista pública del enlace: croquis, lista y pase de lista. Proyección estricta: sin montos,
-   * teléfonos, correos, contactos de emergencia, fechas de nacimiento, ids internos ni magic tokens.
+   * Exige el acceso del coordinador (`X-Staff-Token`) para los datos operativos: ligado al token y
+   * al PIN vigentes, así regenerar el enlace invalida los accesos previos. 401 si falta o no vale.
    */
-  static async getPublicView(rawToken: string, now: Date = new Date()) {
-    const { tour, token, expiresAt } = await StaffShareService.resolvePublicTour(rawToken, now);
+  private static assertStaffAccess(
+    resolved: Awaited<ReturnType<typeof StaffShareService.resolvePublicTour>>,
+    staffAccessToken: string | undefined,
+  ) {
+    const { tour, token } = resolved;
+    if (!verifyStaffAccessToken(staffAccessToken, token, tour.staffSharePin)) {
+      throw new UnauthorizedError(STAFF_TOKEN_INVALID_MESSAGE, STAFF_TOKEN_INVALID_CODE);
+    }
+  }
+
+  private static temporalStatusOf(
+    tour: Awaited<ReturnType<typeof StaffShareService.resolvePublicTour>>["tour"],
+    now: Date,
+  ) {
+    return getTourTemporalStatus(tour.departureDateTime, tour.cancelledAt, tour.returnDate, now);
+  }
+
+  /**
+   * Verifica el PIN del enlace (10 intentos / 10 min por IP + token, en la ruta). Enlace inválido →
+   * 404 único; PIN incorrecto o enlace anterior al PIN → 401 `STAFF_PIN_MISMATCH`.
+   */
+  static async verifyPin(rawToken: string, pin: string, now: Date = new Date()) {
+    const { tour, token } = await StaffShareService.resolvePublicTour(rawToken, now);
+    if (!isStaffPinMatch(pin, tour.staffSharePin) || !tour.staffSharePin) {
+      throw new UnauthorizedError(STAFF_PIN_MISMATCH_MESSAGE, STAFF_PIN_MISMATCH_CODE);
+    }
+    return createStaffAccessToken(token, tour.staffSharePin, now.getTime());
+  }
+
+  /**
+   * Vista pública del enlace con proyección dual. Sin `X-Staff-Token`: solo la puerta del PIN
+   * (agencia y tour, sin pasajeros ni datos personales). Con un acceso válido: croquis, lista y pase
+   * de lista; con uno inválido o de un enlace regenerado, 401. Nunca correos, fechas de nacimiento,
+   * contactos de emergencia, montos de pagos ni ids internos (LFPDPPP, regla 25).
+   */
+  static async getPublicView(rawToken: string, staffAccessToken?: string, now: Date = new Date()) {
+    const resolved = await StaffShareService.resolvePublicTour(rawToken, now);
+    const { tour, token, expiresAt } = resolved;
+    const tourSummary = {
+      id: tour.id,
+      title: tour.title,
+      departureDate: tour.departureDateTime,
+      returnDate: tour.returnDate ?? null,
+      temporalStatus: StaffShareService.temporalStatusOf(tour, now),
+    };
+    const agency = { name: tour.agency.name, logoPath: tour.agency.logoPath ?? null };
+
+    if (!staffAccessToken) {
+      return {
+        requiresPin: true as const,
+        agency,
+        tour: tourSummary,
+        expiresAt: expiresAt.toISOString(),
+      };
+    }
+    StaffShareService.assertStaffAccess(resolved, staffAccessToken);
 
     const [blockedRows, { boardingPoints, rows, hasMinors }] = await Promise.all([
       db
@@ -202,18 +287,9 @@ export class StaffShareService {
     ]);
 
     return {
-      tour: {
-        title: tour.title,
-        departureDate: tour.departureDateTime,
-        returnDate: tour.returnDate ?? null,
-        temporalStatus: getTourTemporalStatus(
-          tour.departureDateTime,
-          tour.cancelledAt,
-          tour.returnDate,
-          now,
-        ),
-      },
-      agency: { name: tour.agency.name, logoPath: tour.agency.logoPath ?? null },
+      requiresPin: false as const,
+      tour: tourSummary,
+      agency,
       expiresAt: expiresAt.toISOString(),
       vehicle: tour.vehicle
         ? {
@@ -226,25 +302,26 @@ export class StaffShareService {
       boardingPoints,
       canMarkBoarding: StaffShareService.canMarkFromLink(tour, now),
       hasMinors,
-      passengers: StaffShareService.toPublicPassengers(rows, token),
+      passengers: StaffShareService.toPublicPassengers(rows, token, tour.currency),
     };
   }
 
-  /** Solo el pase de lista (la página lo vuelve a pedir cada 15 s): más ligero que la vista. */
-  static async getPublicBoarding(rawToken: string, now: Date = new Date()) {
-    const { tour, token } = await StaffShareService.resolvePublicTour(rawToken, now);
+  /** Solo el pase de lista (la página lo vuelve a pedir cada 15 s): exige el acceso del coordinador. */
+  static async getPublicBoarding(
+    rawToken: string,
+    staffAccessToken?: string,
+    now: Date = new Date(),
+  ) {
+    const resolved = await StaffShareService.resolvePublicTour(rawToken, now);
+    StaffShareService.assertStaffAccess(resolved, staffAccessToken);
+    const { tour, token } = resolved;
     const { boardingPoints, rows, hasMinors } = await BoardingService.loadRows(tour);
     return {
       canMarkBoarding: StaffShareService.canMarkFromLink(tour, now),
       hasMinors,
-      temporalStatus: getTourTemporalStatus(
-        tour.departureDateTime,
-        tour.cancelledAt,
-        tour.returnDate,
-        now,
-      ),
+      temporalStatus: StaffShareService.temporalStatusOf(tour, now),
       boardingPoints,
-      passengers: StaffShareService.toPublicPassengers(rows, token),
+      passengers: StaffShareService.toPublicPassengers(rows, token, tour.currency),
     };
   }
 
@@ -257,9 +334,12 @@ export class StaffShareService {
     rawToken: string,
     rawKey: string,
     boarded: boolean,
+    staffAccessToken?: string,
     now: Date = new Date(),
   ) {
-    const { tour, token } = await StaffShareService.resolvePublicTour(rawToken, now);
+    const resolved = await StaffShareService.resolvePublicTour(rawToken, now);
+    StaffShareService.assertStaffAccess(resolved, staffAccessToken);
+    const { tour, token } = resolved;
     assertTourNotInAuditMode(tour);
     if (isAgencyReadOnly(tour.agency, now)) {
       throw new ConflictError(STAFF_SHARE_READ_ONLY_MESSAGE);

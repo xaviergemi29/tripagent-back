@@ -50,6 +50,7 @@ import {
   CapacityExceededError,
   ConflictError,
   ForbiddenError,
+  UnauthorizedError,
   NotFoundError,
   MaxCapacityExceedsVehicleError,
   SeatAlreadyOccupiedError,
@@ -248,6 +249,9 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
     if (error instanceof BusinessRuleError) {
       return reply.status(400).send({ error: error.message });
     }
+    if (error instanceof UnauthorizedError) {
+      return reply.status(401).send({ error: error.message, code: error.code });
+    }
     if (error instanceof ForbiddenError) {
       return reply.status(403).send({ error: error.message, code: error.code });
     }
@@ -286,7 +290,8 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
     credentials: true, // Vital para el manejo de sesiones con httpOnly cookies
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     // `X-Holder-Token`: token del titular verificado del Magic Link (registro y autocompletar).
-    allowedHeaders: ["Content-Type", "Authorization", "Accept", "X-Holder-Token"],
+    // `X-Staff-Token`: acceso del coordinador tras teclear el PIN del enlace de staff.
+    allowedHeaders: ["Content-Type", "Authorization", "Accept", "X-Holder-Token", "X-Staff-Token"],
   });
 
   // 3. REGISTRO DE MÓDULOS (Rutas)

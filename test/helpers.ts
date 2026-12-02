@@ -5,6 +5,10 @@ import {
   HOLDER_TOKEN_HEADER,
   createHolderAccessToken,
 } from "../src/shared/security/holder-access-token.js";
+import {
+  STAFF_TOKEN_HEADER,
+  createStaffAccessToken,
+} from "../src/shared/security/staff-access-token.js";
 
 export const AGENCY_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 export const AGENCY_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -48,6 +52,11 @@ export function holderHeaders(magicToken: string, bookingId = "booking-de-prueba
   return {
     [HOLDER_TOKEN_HEADER]: createHolderAccessToken(bookingId, magicToken).holderAccessToken,
   };
+}
+
+/** Header `X-Staff-Token` válido (PIN verificado) para el enlace de staff y su PIN vigente. */
+export function staffHeaders(token: string, pin: string) {
+  return { [STAFF_TOKEN_HEADER]: createStaffAccessToken(token, pin).staffAccessToken };
 }
 
 const dialect = new PgDialect();

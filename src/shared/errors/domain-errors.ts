@@ -22,6 +22,17 @@ export class BusinessRuleError extends Error {
   }
 }
 
+/** Credencial pública ausente o inválida (p. ej. PIN o token del enlace de staff) → 401, con `code`. */
+export class UnauthorizedError extends Error {
+  constructor(
+    message: string,
+    public readonly code?: string,
+  ) {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
+
 /** La petición está autenticada pero no puede hacer esta operación → 403, con `code` en la respuesta. */
 export class ForbiddenError extends Error {
   constructor(
