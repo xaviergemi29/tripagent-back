@@ -133,15 +133,16 @@ describe("Modo Auditoría en la API (OBS-004)", () => {
         { reason: "Error de captura" },
       ],
       [
-        "apartado rápido",
+        "inscripción directa",
         "POST",
-        `/api/bookings/${TOUR}/quick-booking`,
+        `/api/bookings/${TOUR}/direct-enrollment`,
         {
-          fullName: "Ana Ruiz",
-          whatsapp: "+522281234567",
-          whatsappCountry: "MX",
-          email: "ana@correo.mx",
-          numberPassengers: 1,
+          titular: {
+            fullName: "Ana Ruiz",
+            whatsapp: "+522281234567",
+            whatsappCountry: "MX",
+            birthDate: "1990-05-10",
+          },
         },
       ],
       ["agregar un lugar", "POST", `/api/bookings/${BOOKING}/add-passenger`, { tourId: TOUR }],

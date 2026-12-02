@@ -2,11 +2,11 @@ import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import {
   addPassengerToBookingBody,
+  directEnrollmentBodySchema,
   bookingByIdParamsSchema,
   cancelBookingParamsSchema,
   cancelFullBookingBodySchema,
   publicRegisterBodySchema,
-  newReservationBookingSchema,
   promoteTitularBodySchema,
   tourByIdParamsSchema,
   transferPassengerBodySchema,
@@ -14,6 +14,7 @@ import {
   voidChargeParamsSchema,
 } from "./booking.schema.js";
 import { BookingService } from "./booking.service.js";
+import { BookingEnrollmentService } from "./booking-enrollment.service.js";
 import { RATE_LIMITS } from "../../shared/security/rate-limits.js";
 import { requireHolderToken } from "../../shared/security/holder-access-token.js";
 import { getErrorCode } from "../../shared/utils/db-error.util.js";
@@ -44,14 +45,16 @@ export async function bookingRoutes(app: FastifyInstance) {
     },
   );
 
+  // Inscripción directa del operador: titular + acompañantes con datos completos (sin Magic Link
+  // de registro previo). No genera avisos in-app.
   server.post(
-    "/:id/quick-booking",
+    "/:id/direct-enrollment",
     {
       onRequest: [app.authenticate],
-      schema: { body: newReservationBookingSchema, params: tourByIdParamsSchema },
+      schema: { body: directEnrollmentBodySchema, params: tourByIdParamsSchema },
     },
     async (request, reply) => {
-      const result = await BookingService.createQuickBooking(
+      const result = await BookingEnrollmentService.enroll(
         request.params.id,
         request.body,
         request.user.agencyId,

@@ -67,7 +67,7 @@ describe("API en Modo Solo Lectura", () => {
       { method: "POST" as const, url: "/api/tours" },
       { method: "PATCH" as const, url: `/api/tours/${TOUR_ID}` },
       { method: "DELETE" as const, url: `/api/tours/${TOUR_ID}` },
-      { method: "POST" as const, url: `/api/bookings/${TOUR_ID}/quick-booking` },
+      { method: "POST" as const, url: `/api/bookings/${TOUR_ID}/direct-enrollment` },
       { method: "POST" as const, url: `/api/payments/${TOUR_ID}/payments` },
       { method: "PATCH" as const, url: `/api/seats/${TOUR_ID}/seats/5` },
       // Libro contable: bajas, cancelación total, promoción de titular y anulación de cargos/abonos.

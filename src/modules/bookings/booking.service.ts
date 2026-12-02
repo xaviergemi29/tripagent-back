@@ -9,7 +9,6 @@ import type {
   CancellationResolutionBody,
   PublicRegisterBody,
   CreatePublicPreBookingBody,
-  CreateReservationBookingBody,
   TransferPassengerBody,
 } from "./booking.schema.js";
 import {
@@ -57,7 +56,7 @@ import {
  * Referencia legible del grupo (`GRP-XXXXXXXX`). Usa el generador criptográfico (antes
  * `Math.random`, predecible); no es un secreto, pero así no se pueden adivinar ni repetir en serie.
  */
-const generateGroupReference = (length = 8): string => {
+export const generateGroupReference = (length = 8): string => {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
   let result = "";
   for (let i = 0; i < length; i++) result += chars.charAt(nodeCrypto.randomInt(chars.length));
@@ -65,9 +64,9 @@ const generateGroupReference = (length = 8): string => {
 };
 
 /** Token del Magic Link: 128 bits aleatorios (UUID v4 sin guiones). */
-const generateMagicToken = (): string => nodeCrypto.randomUUID().replace(/-/g, "");
+export const generateMagicToken = (): string => nodeCrypto.randomUUID().replace(/-/g, "");
 
-/** Datos mínimos para apartar lugares (apartado rápido del operador o pre-reserva del folleto). */
+/** Datos mínimos para apartar lugares (pre-reserva del folleto). */
 interface ReserveSeatsInput {
   fullName: string;
   /** E.164 (el schema ya lo normalizó). */
@@ -76,7 +75,7 @@ interface ReserveSeatsInput {
   whatsappCountry: CountryCode | null | undefined;
   email: string | null;
   numberPassengers: number;
-  /** Operador que hizo el apartado rápido; `null` en la pre-reserva pública del folleto. */
+  /** Operador que apartó; `null` en la pre-reserva pública del folleto. */
   createdByUserId: string | null;
 }
 
@@ -369,42 +368,8 @@ export class BookingService {
       };
     });
   }
-  /** Apartado rápido del operador (sesión): el tour debe ser de su agencia. */
-  static async createQuickBooking(
-    tourId: string,
-    data: CreateReservationBookingBody,
-    agencyId: string,
-    userId: string,
-  ) {
-    return db.transaction(async (tx) => {
-      const tour = await tx.query.tours.findFirst({
-        where: and(eq(tours.id, tourId), eq(tours.agencyId, agencyId)),
-        columns: {
-          id: true,
-          agencyId: true,
-          price: true,
-          departureDateTime: true,
-          returnDate: true,
-          cancelledAt: true,
-        },
-      });
-      if (!tour) throw new NotFoundError("Tour no encontrado");
-      // Un tour FINALIZADO o CANCELADO ya no vende (Modo Auditoría, regla 9; OBS-004).
-      assertTourNotInAuditMode(tour);
-
-      return BookingService.reserveSeats(tx, tour, {
-        fullName: data.fullName,
-        whatsapp: data.whatsapp,
-        whatsappCountry: data.whatsappCountry,
-        email: data.email,
-        numberPassengers: data.numberPassengers,
-        createdByUserId: userId,
-      });
-    });
-  }
-
   /**
-   * Pre-reserva pública desde el folleto. Nace igual que un apartado rápido
+   * Pre-reserva pública desde el folleto. Nace en AWAITING_REGISTRATION
    * (AWAITING_REGISTRATION + Magic Link); el operador comparte el enlace por WhatsApp.
    * No devuelve el token ni identificadores al cliente.
    */
@@ -458,7 +423,7 @@ export class BookingService {
       });
 
       // Aviso in-app para la agencia (2026-11-22), en la misma transacción que la reserva. El
-      // apartado rápido del operador usa `reserveSeats` sin aviso (regla anti-ruido).
+      // inscripción directa del operador no notifica (regla anti-ruido).
       await NotificationService.create(tx, {
         agencyId: tour.agencyId,
         tourId: tour.id,

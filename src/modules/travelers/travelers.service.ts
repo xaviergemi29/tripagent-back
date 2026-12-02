@@ -107,8 +107,32 @@ export class TravelerService {
     return new Map(rows.map((row) => [row.travelerId, row]));
   }
 
+  /** Viajeros (de los ids dados) con un lugar ACTIVE en una reserva vigente de ese tour y agencia. */
+  private static async getEnrolledTravelerIds(
+    agencyId: string,
+    tourId: string,
+    travelerIds: string[],
+  ): Promise<Set<string>> {
+    if (travelerIds.length === 0) return new Set();
+    const rows = await db
+      .select({ travelerId: bookingPassengers.travelerId })
+      .from(bookingPassengers)
+      .innerJoin(bookings, eq(bookings.id, bookingPassengers.bookingId))
+      .where(
+        and(
+          inArray(bookingPassengers.travelerId, travelerIds),
+          eq(bookingPassengers.status, "ACTIVE"),
+          eq(bookings.tourId, tourId),
+          eq(bookings.agencyId, agencyId),
+          ne(bookings.status, "CANCELLED"),
+          isNull(bookings.deletedAt),
+        ),
+      );
+    return new Set(rows.map((row) => row.travelerId));
+  }
+
   static async findTravelers(query: GetTravelersQuery, agencyId: string) {
-    const { search, limit, offset } = query;
+    const { search, tourId, limit, offset } = query;
 
     const searchCondition = search
       ? or(
@@ -136,8 +160,17 @@ export class TravelerService {
 
     // Una sola agregación para los viajeros de esta página (antes, 5 subconsultas por fila).
     const stats = await TravelerService.getTripStats(rows.map((row) => row.id));
+    const enrolledIds = tourId
+      ? await TravelerService.getEnrolledTravelerIds(
+          agencyId,
+          tourId,
+          rows.map((row) => row.id),
+        )
+      : null;
     const data = rows.map((row) => ({
       ...row,
+      // Solo con `?tourId=`: ¿ya tiene un lugar vigente en ese tour de la agencia?
+      ...(enrolledIds && { isEnrolledInTour: enrolledIds.has(row.id) }),
       tripCount: stats.get(row.id)?.tripCount ?? 0,
       nextTourName: stats.get(row.id)?.nextTourName ?? null,
       nextTourDate: stats.get(row.id)?.nextTourDate ?? null,

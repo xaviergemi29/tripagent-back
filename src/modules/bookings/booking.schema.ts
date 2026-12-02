@@ -22,7 +22,8 @@ import {
   phoneSchemaWith,
   refinePhoneCountry,
 } from "../../shared/schemas/phone.schema.js";
-import { refineTravelerPhones } from "../travelers/travelers.schema.js";
+import { optionalEmailSchema, refineTravelerPhones } from "../travelers/travelers.schema.js";
+import { isSamePhone } from "../../shared/utils/phone.util.js";
 
 /**
  * Fecha de nacimiento del registro del Magic Link: obligatoria (seguro carretero, igual que "Editar
@@ -114,21 +115,6 @@ export const createBookingBodySchema = bookingGroupBodySchema.extend({
 export const publicRegisterBodySchema = createBookingBodySchema.extend({
   privacyNoticeAccepted: z.literal(true, "Debes aceptar el aviso de privacidad para continuar"),
 });
-
-export const newReservationBookingSchema = z
-  .object({
-    fullName: z.string().trim().min(3, "El nombre es requerido").max(255),
-    whatsapp: phoneSchema,
-    whatsappCountry: phoneCountrySchema,
-    email: z.email("Correo electrónico inválido"),
-    numberPassengers: z
-      .number()
-      .int("Los lugares deben ser un número entero")
-      .min(1, "Debe apartar al menos 1 lugar"),
-  })
-  .superRefine((data, ctx) =>
-    refinePhoneCountry(ctx, data.whatsapp, data.whatsappCountry, "whatsapp"),
-  );
 
 /** Pre-reserva pública desde el folleto ("Iniciar Reserva"). Sin email: el cliente lo da al registrarse. */
 export const publicPreBookingBodySchema = z
@@ -298,5 +284,167 @@ export type TransferPassengerBody = z.infer<typeof transferPassengerBodySchema>;
 export type CancellationResolutionBody = z.infer<typeof cancellationResolutionBodySchema>;
 
 export type PublicRegisterBody = z.infer<typeof publicRegisterBodySchema>;
-export type CreateReservationBookingBody = z.infer<typeof newReservationBookingSchema>;
 export type CreatePublicPreBookingBody = z.infer<typeof publicPreBookingBodySchema>;
+
+// ---------------------------------------------------------------------------
+// Inscripción directa del operador (titular + acompañantes opcionales, sin Magic Link previo)
+// ---------------------------------------------------------------------------
+
+const enrollmentName = z
+  .string({ error: "El nombre completo es obligatorio" })
+  .trim()
+  .min(3, "El nombre debe tener al menos 3 caracteres")
+  .max(255, "El nombre es demasiado largo");
+
+/** Contacto de emergencia opcional: nombre y teléfono van juntos (o ninguno). */
+const enrollmentEmergencyFields = {
+  emergencyContactName: emptyToUndefined,
+  emergencyContactPhone: optionalPhoneSchema,
+  emergencyContactCountry: phoneCountrySchema,
+};
+
+const optionalBoardingPoint = z
+  .string()
+  .trim()
+  .max(255)
+  .optional()
+  .transform((value) => (value ? value : undefined));
+
+const refineEnrollmentEmergency = (
+  data: {
+    emergencyContactName?: string | undefined;
+    emergencyContactPhone?: string | undefined;
+    emergencyContactCountry?: string | null | undefined;
+  },
+  ctx: z.RefinementCtx,
+) => {
+  const hasName = Boolean(data.emergencyContactName);
+  const hasPhone = Boolean(data.emergencyContactPhone);
+  if (hasName !== hasPhone) {
+    ctx.addIssue({
+      code: "custom",
+      path: [hasName ? "emergencyContactPhone" : "emergencyContactName"],
+      message: "Captura el nombre y el teléfono del contacto de emergencia, o ninguno de los dos",
+    });
+  }
+};
+
+const enrollmentTitularSchema = z
+  .object({
+    fullName: enrollmentName,
+    whatsapp: phoneSchemaWith("El WhatsApp del titular es obligatorio"),
+    whatsappCountry: phoneCountrySchema,
+    birthDate: requiredBirthDate,
+    email: optionalEmailSchema,
+    boardingPoint: optionalBoardingPoint,
+    ...enrollmentEmergencyFields,
+  })
+  .superRefine((data, ctx) => {
+    refinePhoneCountry(ctx, data.whatsapp, data.whatsappCountry, "whatsapp");
+    refinePhoneCountry(
+      ctx,
+      data.emergencyContactPhone,
+      data.emergencyContactCountry,
+      "emergencyContactPhone",
+    );
+    refineEnrollmentEmergency(data, ctx);
+    if (!hasReachedAge(data.birthDate, ADULT_AGE)) {
+      ctx.addIssue({ code: "custom", path: ["birthDate"], message: MINOR_HOLDER_ERROR });
+    }
+    if (data.emergencyContactPhone && isSamePhone(data.emergencyContactPhone, data.whatsapp)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["emergencyContactPhone"],
+        message: "El contacto de emergencia debe ser distinto al WhatsApp del titular",
+      });
+    }
+  });
+
+const enrollmentCompanionSchema = z
+  .object({
+    fullName: enrollmentName,
+    passengerType: z.enum(PASSENGER_TYPE.enumValues, {
+      error: "El tipo de pasajero no es válido",
+    }),
+    birthDate: requiredBirthDate,
+    // Adultos: obligatorio. Menores: opcional (sin WhatsApp se crea un viajero nuevo sin teléfono).
+    whatsapp: optionalPhoneSchema,
+    whatsappCountry: phoneCountrySchema,
+    email: optionalEmailSchema,
+    boardingPoint: optionalBoardingPoint,
+    inheritTitularBoardingPoint: z.boolean().default(false),
+    inheritTitularEmergencyContact: z.boolean().default(false),
+    ...enrollmentEmergencyFields,
+  })
+  .superRefine((data, ctx) => {
+    refinePhoneCountry(ctx, data.whatsapp, data.whatsappCountry, "whatsapp");
+    refinePhoneCountry(
+      ctx,
+      data.emergencyContactPhone,
+      data.emergencyContactCountry,
+      "emergencyContactPhone",
+    );
+    refineEnrollmentEmergency(data, ctx);
+    const reachedAdulthood = hasReachedAge(data.birthDate, ADULT_AGE);
+    if (data.passengerType === "ADULT") {
+      if (!reachedAdulthood) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["passengerType"],
+          message: "Un pasajero menor de 18 años debe registrarse como Niño",
+        });
+      }
+      if (!data.whatsapp) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["whatsapp"],
+          message: "El WhatsApp es obligatorio para adultos",
+        });
+      }
+    } else if (reachedAdulthood) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["passengerType"],
+        message: "Un pasajero de 18 años o más debe registrarse como Adulto",
+      });
+    }
+    if (data.inheritTitularBoardingPoint && data.boardingPoint) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["boardingPoint"],
+        message: "Indica un punto de abordaje o hereda el del titular, no ambos",
+      });
+    }
+    if (data.inheritTitularEmergencyContact && data.emergencyContactPhone) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["emergencyContactPhone"],
+        message: "Captura un contacto de emergencia o hereda el del titular, no ambos",
+      });
+    }
+  });
+
+/** `POST /bookings/:id/direct-enrollment` (id = tour). Máximo 9 acompañantes por inscripción. */
+export const directEnrollmentBodySchema = z
+  .object({
+    titular: enrollmentTitularSchema,
+    companions: z
+      .array(enrollmentCompanionSchema, { error: "La lista de acompañantes no es válida" })
+      .max(9, "Una inscripción admite hasta 9 acompañantes")
+      .default([]),
+  })
+  .superRefine((data, ctx) => {
+    // WhatsApp repetido dentro del mismo grupo (titular y acompañantes con teléfono).
+    const phones = [data.titular.whatsapp, ...data.companions.map((c) => c.whatsapp)];
+    phones.forEach((phone, index) => {
+      if (phone && phones.findIndex((other) => other && isSamePhone(other, phone)) !== index) {
+        ctx.addIssue({
+          code: "custom",
+          path: index === 0 ? ["titular", "whatsapp"] : ["companions", index - 1, "whatsapp"],
+          message: "El WhatsApp está repetido dentro del grupo",
+        });
+      }
+    });
+  });
+
+export type DirectEnrollmentBody = z.infer<typeof directEnrollmentBodySchema>;

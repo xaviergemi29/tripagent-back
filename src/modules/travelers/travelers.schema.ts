@@ -62,6 +62,8 @@ export const baseTravelerSchema = z.object(
 
 export const getTravelersQuerySchema = z.object({
   search: z.string().trim().max(100).optional(),
+  // Opcional (inscripción directa): marca cada viajero con `isEnrolledInTour` para ese tour.
+  tourId: z.uuid("El ID del tour debe ser un UUID válido").optional(),
   limit: z.coerce.number().min(1).max(100).default(100),
   offset: z.coerce.number().min(0).default(0),
 });

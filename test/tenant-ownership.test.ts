@@ -37,7 +37,7 @@ function mockTransaction(tx: Record<string, unknown>) {
   return mock.method(db, "transaction", (async (fn: (t: unknown) => unknown) => fn(tx)) as never);
 }
 
-describe("POST /api/bookings/:id/quick-booking — el tour debe ser de la agencia", () => {
+describe("POST /api/bookings/:id/direct-enrollment — el tour debe ser de la agencia", () => {
   let app: TestApp;
   before(async () => {
     app = await createTestApp();
@@ -48,10 +48,11 @@ describe("POST /api/bookings/:id/quick-booking — el tour debe ser de la agenci
   afterEach(() => mock.restoreAll());
 
   const body = {
-    fullName: "Cliente Prueba",
-    whatsapp: "+525512345678",
-    email: "cliente@test.mx",
-    numberPassengers: 2,
+    titular: {
+      fullName: "Cliente Prueba",
+      whatsapp: "+525512345678",
+      birthDate: "1990-05-10",
+    },
   };
 
   it("rechaza (404) un tour de otra agencia sin crear nada", async () => {
@@ -63,7 +64,7 @@ describe("POST /api/bookings/:id/quick-booking — el tour debe ser de la agenci
 
     const res = await app.inject({
       method: "POST",
-      url: `/api/bookings/${TOUR_A}/quick-booking`,
+      url: `/api/bookings/${TOUR_A}/direct-enrollment`,
       cookies: sessionCookie(app, AGENCY_B, USER_B),
       payload: body,
     });
@@ -82,7 +83,7 @@ describe("POST /api/bookings/:id/quick-booking — el tour debe ser de la agenci
 
     const res = await app.inject({
       method: "POST",
-      url: `/api/bookings/${TOUR_A}/quick-booking`,
+      url: `/api/bookings/${TOUR_A}/direct-enrollment`,
       cookies: sessionCookie(app, AGENCY_A, USER_A),
       payload: body,
     });

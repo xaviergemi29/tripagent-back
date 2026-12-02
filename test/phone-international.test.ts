@@ -1,7 +1,7 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "../src/db/index.js";
-import { BookingService } from "../src/modules/bookings/booking.service.js";
+import { BookingEnrollmentService } from "../src/modules/bookings/booking-enrollment.service.js";
 import { isSamePhone, normalizePhone } from "../src/shared/utils/phone.util.js";
 import { fillEmptyTravelerFields } from "../src/shared/utils/traveler-merge.util.js";
 import { AGENCY_A, USER_A, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
@@ -60,47 +60,45 @@ describe("Contrato de teléfonos en las rutas", () => {
   });
   afterEach(() => mock.restoreAll());
 
-  const quickBooking = (payload: Record<string, unknown>) =>
+  const enroll = (titular: Record<string, unknown>) =>
     app.inject({
       method: "POST",
-      url: `/api/bookings/${TOUR_ID}/quick-booking`,
+      url: `/api/bookings/${TOUR_ID}/direct-enrollment`,
       cookies: sessionCookie(app, AGENCY_A, USER_A),
-      payload: { fullName: "Cliente Prueba", email: "c@test.mx", numberPassengers: 1, ...payload },
+      payload: { titular: { fullName: "Cliente Prueba", birthDate: "1990-05-10", ...titular } },
     });
 
-  it("apartado rápido: el servicio recibe E.164 y el país (Canadá comparte el +1)", async () => {
-    const create = mock.method(BookingService, "createQuickBooking", async () => ({
+  it("inscripción directa: el servicio recibe E.164 y el país (Canadá comparte el +1)", async () => {
+    const create = mock.method(BookingEnrollmentService, "enroll", async () => ({
       bookingId: "b",
-      token: "t",
-      availableSeats: 3,
     }));
 
-    const res = await quickBooking({ whatsapp: "+16045551234", whatsappCountry: "ca" });
+    const res = await enroll({ whatsapp: "+16045551234", whatsappCountry: "ca" });
 
     assert.equal(res.statusCode, 201);
-    const body = create.mock.calls[0]?.arguments[1] as Record<string, unknown>;
-    assert.equal(body.whatsapp, "+16045551234");
-    assert.equal(body.whatsappCountry, "CA");
+    const body = create.mock.calls[0]?.arguments[1] as { titular: Record<string, unknown> };
+    assert.equal(body.titular.whatsapp, "+16045551234");
+    assert.equal(body.titular.whatsappCountry, "CA");
   });
 
-  it("apartado rápido: 10 dígitos sin lada → 400 y no crea nada", async () => {
-    const create = mock.method(BookingService, "createQuickBooking", async () => ({}));
+  it("inscripción directa: 10 dígitos sin lada → 400 y no crea nada", async () => {
+    const create = mock.method(BookingEnrollmentService, "enroll", async () => ({}));
 
-    const res = await quickBooking({ whatsapp: "5512345678" });
+    const res = await enroll({ whatsapp: "5512345678" });
 
     assert.equal(res.statusCode, 400);
     assert.equal(create.mock.callCount(), 0);
   });
 
   it("400 si la lada no corresponde al país, si el país no existe o si el número es inválido", async () => {
-    const create = mock.method(BookingService, "createQuickBooking", async () => ({}));
+    const create = mock.method(BookingEnrollmentService, "enroll", async () => ({}));
 
     for (const payload of [
       { whatsapp: "+12125551234", whatsappCountry: "MX" },
       { whatsapp: "+522281234567", whatsappCountry: "ZZ" },
       { whatsapp: "+34123", whatsappCountry: "ES" },
     ]) {
-      const res = await quickBooking(payload);
+      const res = await enroll(payload);
       assert.equal(res.statusCode, 400, JSON.stringify(payload));
     }
     assert.equal(create.mock.callCount(), 0);
