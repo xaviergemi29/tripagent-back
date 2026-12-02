@@ -73,3 +73,14 @@ export const withoutBed = (beds: RoomBeds, kind: BedKind): RoomBeds =>
   kind === "MATRIMONIAL"
     ? { matrimonialBeds: beds.matrimonialBeds - 1, singleBeds: beds.singleBeds }
     : { matrimonialBeds: beds.matrimonialBeds, singleBeds: beds.singleBeds - 1 };
+
+/**
+ * Etiqueta legible del lugar `slotIndex`: "Cama matrimonial 1 (lugar 2)" o "Cama individual 2".
+ * Lugar fuera de la capacidad → `Lugar n`.
+ */
+export function getSlotLabel(beds: RoomBeds, slotIndex: number): string {
+  const bed = getBedOfSlot(beds, slotIndex);
+  if (!bed) return `Lugar ${slotIndex}`;
+  if (bed.kind === "SINGLE") return `Cama individual ${bed.bedIndex}`;
+  return `Cama matrimonial ${bed.bedIndex} (lugar ${bed.slots.indexOf(slotIndex) + 1})`;
+}

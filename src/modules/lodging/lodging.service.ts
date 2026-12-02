@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { db, type DbExecutor, type DbTransaction } from "../../db/index.js";
 import {
@@ -24,9 +24,11 @@ import {
 import {
   getBedOfSlot,
   getRoomCapacity,
+  getSlotLabel,
   withoutBed,
   type RoomBeds,
 } from "../../shared/utils/lodging-room.util.js";
+import type { StaffHotelExcess } from "../../shared/errors/domain-errors.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
 import type {
   AssignLodgingSlotsBody,
@@ -41,6 +43,7 @@ export const HOTEL_NAME_IN_USE = "Ya existe un hotel con ese nombre en este tour
 const ROOM_NOT_FOUND = "Habitación no encontrada";
 const PASSENGER_NOT_FOUND = "Pasajero no encontrado";
 const SLOT_EMPTY = "No hay nadie asignado en esa cama";
+const STAFF_SLOT_NOT_FOUND = "Alguno de los lugares indicados no es un lugar de staff de este tour";
 const STAFF_NOT_AVAILABLE =
   "Este tour no tiene lugares de staff: define el cupo de staff en el tour antes de asignarlos";
 const BED_NOT_FOUND = "Cama no encontrada";
@@ -866,18 +869,23 @@ export class LodgingService {
   }
 
   /**
-   * Mayor número de lugares de staff asignados en un mismo hotel del tour (0 sin hoteles o sin
-   * staff). `updateTour` lo compara con el nuevo `staffCapacity`.
+   * Libera lugares de staff del tour (`releaseStaffLodgingSlots` de `PATCH /tours/:id`), dentro de
+   * la transacción de `updateTour` (tour ya bloqueado). Cada `{ roomId, slotIndex }` debe ser un
+   * lugar de staff de este tour y agencia; si no (cama de un pasajero, vacía, de otro tour o
+   * agencia) → 404 sin borrar nada.
    */
-  static async getMaxStaffSlotsPerHotel(
-    tx: DbExecutor,
+  static async releaseStaffSlots(
+    tx: DbTransaction,
     tourId: string,
     agencyId: string,
-  ): Promise<{ hotelName: string; count: number } | null> {
-    const rows = await tx
+    slots: readonly { roomId: string; slotIndex: number }[],
+  ): Promise<void> {
+    if (slots.length === 0) return;
+    const staffRows = await tx
       .select({
-        hotelId: tourHotelRoomAssignments.hotelId,
-        count: sql<number>`count(*)::int`,
+        id: tourHotelRoomAssignments.id,
+        roomId: tourHotelRoomAssignments.roomId,
+        slotIndex: tourHotelRoomAssignments.slotIndex,
       })
       .from(tourHotelRoomAssignments)
       .where(
@@ -886,18 +894,111 @@ export class LodgingService {
           eq(tourHotelRoomAssignments.agencyId, agencyId),
           eq(tourHotelRoomAssignments.isStaff, true),
         ),
-      )
-      .groupBy(tourHotelRoomAssignments.hotelId);
-    const top = rows.reduce<(typeof rows)[number] | null>(
-      (max, row) => (!max || Number(row.count) > Number(max.count) ? row : max),
-      null,
-    );
-    if (!top) return null;
-    const [hotel] = await tx
-      .select({ name: tourHotels.name })
-      .from(tourHotels)
-      .where(and(eq(tourHotels.id, top.hotelId), eq(tourHotels.agencyId, agencyId)));
-    return { hotelName: hotel?.name ?? "un hotel", count: Number(top.count) };
+      );
+    const ids: string[] = [];
+    for (const slot of slots) {
+      const row = staffRows.find(
+        (item) => item.roomId === slot.roomId && item.slotIndex === slot.slotIndex,
+      );
+      if (!row) throw new NotFoundError(STAFF_SLOT_NOT_FOUND);
+      ids.push(row.id);
+    }
+    await tx
+      .delete(tourHotelRoomAssignments)
+      .where(
+        and(
+          inArray(tourHotelRoomAssignments.id, ids),
+          eq(tourHotelRoomAssignments.agencyId, agencyId),
+        ),
+      );
+  }
+
+  /**
+   * Hoteles del tour cuyo staff con cama supera `staffCapacity`, con las camas de staff legibles
+   * (habitación por orden de alta y cama por lugar). Sin staff asignado no consulta más.
+   */
+  static async getStaffExcessByHotel(
+    tx: DbExecutor,
+    tourId: string,
+    agencyId: string,
+    staffCapacity: number,
+  ): Promise<StaffHotelExcess[]> {
+    const staffRows = await tx
+      .select({
+        hotelId: tourHotelRoomAssignments.hotelId,
+        roomId: tourHotelRoomAssignments.roomId,
+        slotIndex: tourHotelRoomAssignments.slotIndex,
+      })
+      .from(tourHotelRoomAssignments)
+      .where(
+        and(
+          eq(tourHotelRoomAssignments.tourId, tourId),
+          eq(tourHotelRoomAssignments.agencyId, agencyId),
+          eq(tourHotelRoomAssignments.isStaff, true),
+        ),
+      );
+    const overloaded = new Set<string>();
+    const countByHotel = new Map<string, number>();
+    for (const row of staffRows) {
+      const count = (countByHotel.get(row.hotelId) ?? 0) + 1;
+      countByHotel.set(row.hotelId, count);
+      if (count > staffCapacity) overloaded.add(row.hotelId);
+    }
+    if (overloaded.size === 0) return [];
+
+    const [roomRows, hotelRows] = await Promise.all([
+      tx
+        .select({
+          id: tourHotelRooms.id,
+          position: tourHotelRooms.position,
+          roomNumber: tourHotelRooms.roomNumber,
+          matrimonialBeds: tourHotelRooms.matrimonialBeds,
+          singleBeds: tourHotelRooms.singleBeds,
+        })
+        .from(tourHotelRooms)
+        .where(and(eq(tourHotelRooms.tourId, tourId), eq(tourHotelRooms.agencyId, agencyId))),
+      tx
+        .select({
+          id: tourHotels.id,
+          name: tourHotels.name,
+          createdAt: tourHotels.createdAt,
+        })
+        .from(tourHotels)
+        .where(and(eq(tourHotels.tourId, tourId), eq(tourHotels.agencyId, agencyId))),
+    ]);
+    const roomById = new Map(roomRows.map((room) => [room.id, room]));
+
+    return [...hotelRows]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+      .filter((hotel) => overloaded.has(hotel.id))
+      .map((hotel) => {
+        const beds = staffRows
+          .filter((row) => row.hotelId === hotel.id)
+          .flatMap((row) => {
+            const room = roomById.get(row.roomId);
+            return room ? [{ row, room }] : [];
+          })
+          .sort(
+            (a, b) =>
+              a.room.position - b.room.position ||
+              a.room.id.localeCompare(b.room.id) ||
+              a.row.slotIndex - b.row.slotIndex,
+          )
+          .map(({ row, room }) => ({
+            roomId: room.id,
+            slotIndex: row.slotIndex,
+            roomLabel: room.roomNumber ? `Hab. ${room.roomNumber}` : `Habitación ${room.position}`,
+            bedLabel: getSlotLabel(room, row.slotIndex),
+          }));
+        const assignedCount = countByHotel.get(hotel.id) ?? 0;
+        return {
+          hotelId: hotel.id,
+          hotelName: hotel.name,
+          assignedCount,
+          requiredCount: assignedCount - staffCapacity,
+          beds,
+        };
+      });
   }
 
   /** Libera una cama (pasajero o staff; el pasajero vuelve a "sin habitación"). Sin asignación → 404. */

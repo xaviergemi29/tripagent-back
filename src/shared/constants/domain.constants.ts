@@ -46,13 +46,12 @@ export const CONFLICT_CODES = [
   "CAPACITY_EXCEEDED",
   "BOOKINGS_CLOSED",
   "ALREADY_BOOKED",
-  "STAFF_SEATS_EXCEED_CAPACITY",
+  "STAFF_ALLOCATIONS_EXCEED_CAPACITY",
   "REGISTRATION_CLOSED",
   "VEHICLE_CAPACITY_INSUFFICIENT",
   "MAX_CAPACITY_EXCEEDS_VEHICLE",
   "SEAT_ALREADY_OCCUPIED",
   "SEAT_BLOCKED_FOR_STAFF",
-  "STAFF_LODGING_EXCEED_CAPACITY",
 ] as const;
 export type ConflictCode = (typeof CONFLICT_CODES)[number];
 
@@ -65,16 +64,12 @@ export const CONFLICT_CODE = {
   /** El WhatsApp ya tiene una reserva activa en el tour. */
   ALREADY_BOOKED: "ALREADY_BOOKED",
   /**
-   * El nuevo cupo de staff del tour queda por debajo de los asientos de staff bloqueados en el
-   * croquis; la respuesta incluye `assignedStaffSeats`, `requestedStaffCapacity` y
-   * `releasableSeatLabels`.
+   * El nuevo cupo de staff (`PATCH /tours/:id`) queda por debajo de los asientos de staff del croquis
+   * y/o de los lugares de staff con cama en algún hotel; la respuesta incluye `requestedStaffCapacity`,
+   * `seats` (o `null`) y `hotels`, con lo que el operador puede liberar con `releaseStaffSeats` y
+   * `releaseStaffLodgingSlots` en la misma petición.
    */
-  STAFF_SEATS_EXCEED_CAPACITY: "STAFF_SEATS_EXCEED_CAPACITY",
-  /**
-   * El cupo de staff del tour (`staffCapacity`) no alcanza para los lugares de staff ya asignados
-   * en algún hotel (hospedaje); el mensaje indica cuántos y en qué hotel.
-   */
-  STAFF_LODGING_EXCEED_CAPACITY: "STAFF_LODGING_EXCEED_CAPACITY",
+  STAFF_ALLOCATIONS_EXCEED_CAPACITY: "STAFF_ALLOCATIONS_EXCEED_CAPACITY",
   /** La reserva del Magic Link ya no espera el registro del grupo (verificación del titular). */
   REGISTRATION_CLOSED: "REGISTRATION_CLOSED",
   /**

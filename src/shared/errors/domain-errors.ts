@@ -61,23 +61,55 @@ export class CapacityExceededError extends ConflictError {
 const pluralSeats = (count: number, singular: string, plural: string): string =>
   `${count} ${count === 1 ? singular : plural}`;
 
+export interface StaffBedRef {
+  roomId: string;
+  slotIndex: number;
+  roomLabel: string;
+  bedLabel: string;
+}
+
+export interface StaffSeatsExcess {
+  assignedCount: number;
+  requiredCount: number;
+  releasableSeatLabels: string[];
+}
+
+export interface StaffHotelExcess {
+  hotelId: string;
+  hotelName: string;
+  assignedCount: number;
+  requiredCount: number;
+  beds: StaffBedRef[];
+}
+
 /**
- * El cupo de staff pedido (`requestedStaffCapacity`) queda por debajo de los asientos de staff
- * asignados en el croquis → 409. `releasableSeatLabels` = bloqueos de staff que el operador puede
- * liberar con `releaseStaffSeats` en el mismo `PATCH /tours/:id`.
+ * El cupo de staff pedido (`requestedStaffCapacity`) queda por debajo de los asientos de staff del
+ * croquis (`seats`, `null` si no hay exceso) y/o de los lugares de staff con cama en algún hotel
+ * (`hotels`) → 409. El operador libera lo sobrante con `releaseStaffSeats` y
+ * `releaseStaffLodgingSlots` en el mismo `PATCH /tours/:id`.
  */
-export class StaffSeatsExceedCapacityError extends ConflictError {
+export class StaffAllocationsExceedCapacityError extends ConflictError {
   constructor(
-    public readonly assignedStaffSeats: number,
     public readonly requestedStaffCapacity: number,
-    public readonly releasableSeatLabels: string[],
+    public readonly seats: StaffSeatsExcess | null,
+    public readonly hotels: StaffHotelExcess[],
   ) {
-    const toRelease = assignedStaffSeats - requestedStaffCapacity;
+    const parts: string[] = [];
+    if (seats) {
+      parts.push(
+        `el croquis tiene ${pluralSeats(seats.assignedCount, "asiento asignado", "asientos asignados")} (libera ${seats.requiredCount})`,
+      );
+    }
+    for (const hotel of hotels) {
+      parts.push(
+        `el hotel "${hotel.hotelName}" tiene ${pluralSeats(hotel.assignedCount, "lugar de staff con cama", "lugares de staff con cama")} (libera ${hotel.requiredCount})`,
+      );
+    }
     super(
-      `No puedes reducir los lugares de staff a ${requestedStaffCapacity} porque actualmente hay ${pluralSeats(assignedStaffSeats, "asiento asignado", "asientos asignados")} en el croquis del autobús. Libera primero ${pluralSeats(toRelease, "asiento", "asientos")} de staff en el mapa antes de reducir el cupo.`,
-      CONFLICT_CODE.STAFF_SEATS_EXCEED_CAPACITY,
+      `No puedes reducir los lugares de staff a ${requestedStaffCapacity}: ${parts.join("; ")}. Libera primero lo sobrante antes de reducir el cupo.`,
+      CONFLICT_CODE.STAFF_ALLOCATIONS_EXCEED_CAPACITY,
     );
-    this.name = "StaffSeatsExceedCapacityError";
+    this.name = "StaffAllocationsExceedCapacityError";
   }
 }
 

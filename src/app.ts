@@ -53,7 +53,7 @@ import {
   NotFoundError,
   MaxCapacityExceedsVehicleError,
   SeatAlreadyOccupiedError,
-  StaffSeatsExceedCapacityError,
+  StaffAllocationsExceedCapacityError,
   VehicleCapacityInsufficientError,
 } from "./shared/errors/domain-errors.js";
 import { GENERIC_ERROR_MESSAGE } from "./shared/security/error-message.util.js";
@@ -220,13 +220,13 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
         // Lugares que sí quedan, para que el folleto ajuste la solicitud sin leer el mensaje.
         availableSeats:
           error instanceof CapacityExceededError ? Math.max(0, error.availableSeats) : undefined,
-        // Cupo de staff por debajo de los asientos de staff del croquis (`PATCH /tours/:id`).
-        assignedStaffSeats:
-          error instanceof StaffSeatsExceedCapacityError ? error.assignedStaffSeats : undefined,
+        // Cupo de staff por debajo de los asientos del croquis y/o las camas de hotel (`PATCH /tours/:id`).
         requestedStaffCapacity:
-          error instanceof StaffSeatsExceedCapacityError ? error.requestedStaffCapacity : undefined,
-        releasableSeatLabels:
-          error instanceof StaffSeatsExceedCapacityError ? error.releasableSeatLabels : undefined,
+          error instanceof StaffAllocationsExceedCapacityError
+            ? error.requestedStaffCapacity
+            : undefined,
+        seats: error instanceof StaffAllocationsExceedCapacityError ? error.seats : undefined,
+        hotels: error instanceof StaffAllocationsExceedCapacityError ? error.hotels : undefined,
         // Unidad que no alcanza (`PATCH /tours/:id/vehicle`, `PATCH /tours/:id`) y tope de la unidad.
         passengerSeats:
           error instanceof VehicleCapacityInsufficientError ||

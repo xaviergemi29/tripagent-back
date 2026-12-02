@@ -12,7 +12,7 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { db, type DbExecutor } from "../../db/index.js";
+import { db, type DbExecutor, type DbTransaction } from "../../db/index.js";
 import {
   bookingPassengers,
   bookings,
@@ -28,7 +28,7 @@ import type {
   UpdateTourBody,
 } from "./tours.schema.js";
 import { BookingService } from "../bookings/booking.service.js";
-import { CONFLICT_CODE, TOUR_TEMPORAL_STATUS } from "../../shared/constants/domain.constants.js";
+import { TOUR_TEMPORAL_STATUS } from "../../shared/constants/domain.constants.js";
 import { LodgingService } from "../lodging/lodging.service.js";
 import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
@@ -38,7 +38,7 @@ import {
   ConflictError,
   MaxCapacityExceedsVehicleError,
   NotFoundError,
-  StaffSeatsExceedCapacityError,
+  StaffAllocationsExceedCapacityError,
   VehicleCapacityInsufficientError,
 } from "../../shared/errors/domain-errors.js";
 import { getLayoutSeatLabels, getVehicleCapacity } from "../../shared/utils/vehicle-layout.util.js";
@@ -203,15 +203,19 @@ export class TourService {
   }
 
   /**
-   * Cupo de staff vs. asientos de staff del croquis (2026-11-25), con la fila del tour ya bloqueada
-   * (la misma que bloquea `PATCH /seats` al bloquear un asiento). Libera solo los bloqueos listados
-   * (404 si alguno no es un bloqueo de staff actual del tour) y después exige
-   * `newStaffCapacity ≥ asientos de staff restantes` (409 `STAFF_SEATS_EXCEED_CAPACITY`).
+   * Cupo de staff vs. asientos del croquis y camas de hotel, con la fila del tour ya bloqueada (la
+   * misma que bloquea `PATCH /seats` y el hospedaje). Orden: libera los bloqueos de `releaseStaffSeats`
+   * (404 si alguno no es un bloqueo de staff actual del tour), libera las camas de
+   * `releaseStaffLodgingSlots` (404 si alguna no es staff de este tour) y, con el cupo nuevo,
+   * lanza UN solo 409 `STAFF_ALLOCATIONS_EXCEED_CAPACITY` con lo que aún sobra en asientos y/o
+   * hoteles. Al lanzar, la transacción revierte las liberaciones.
    */
-  private static async applyStaffSeatsChange(
-    tx: DbExecutor,
+  private static async applyStaffChange(
+    tx: DbTransaction,
     tourId: string,
+    agencyId: string,
     releaseStaffSeats: string[],
+    releaseStaffLodgingSlots: { roomId: string; slotIndex: number }[],
     newStaffCapacity: number | undefined,
   ) {
     const staffSeatLabels = await TourSeatsService.getStaffSeatLabels(tx, tourId);
@@ -231,13 +235,26 @@ export class TourService {
           ),
         );
     }
+    await LodgingService.releaseStaffSlots(tx, tourId, agencyId, releaseStaffLodgingSlots);
+
+    if (newStaffCapacity === undefined) return;
     const remainingLabels = staffSeatLabels.filter((label) => !releaseStaffSeats.includes(label));
-    if (newStaffCapacity !== undefined && newStaffCapacity < remainingLabels.length) {
-      throw new StaffSeatsExceedCapacityError(
-        remainingLabels.length,
-        newStaffCapacity,
-        remainingLabels,
-      );
+    const seats =
+      newStaffCapacity < remainingLabels.length
+        ? {
+            assignedCount: remainingLabels.length,
+            requiredCount: remainingLabels.length - newStaffCapacity,
+            releasableSeatLabels: remainingLabels,
+          }
+        : null;
+    const hotels = await LodgingService.getStaffExcessByHotel(
+      tx,
+      tourId,
+      agencyId,
+      newStaffCapacity,
+    );
+    if (seats || hotels.length > 0) {
+      throw new StaffAllocationsExceedCapacityError(newStaffCapacity, seats, hotels);
     }
   }
 
@@ -248,7 +265,7 @@ export class TourService {
    * - Si cambia el anticipo, se recalcula el estado de cada reserva activa (regla 11).
    */
   static async updateTour(id: string, data: UpdateTourBody, agencyId: string, userId: string) {
-    const { removeBrochure, releaseStaffSeats, ...restData } = data;
+    const { removeBrochure, releaseStaffSeats, releaseStaffLodgingSlots, ...restData } = data;
 
     const result = await db.transaction(async (tx) => {
       const [current] = await tx
@@ -319,31 +336,24 @@ export class TourService {
         }
       }
 
-      // Cupo de staff ≥ asientos de staff del croquis (2026-11-25). Primero se liberan los bloqueos
-      // que el operador confirmó (`releaseStaffSeats`); la fila del tour ya está bloqueada, igual
-      // que en `PATCH /seats` (BLOCKED), así ningún bloqueo nuevo se cuela entre la lectura y el cambio.
-      // Cupo de staff ≥ asientos de staff del croquis; libera antes los que confirmó el operador.
+      // Cupo de staff ≥ asientos de staff del croquis y camas de hotel de staff por hotel. Primero se
+      // liberan los asientos y camas que el operador confirmó; la fila del tour ya está bloqueada,
+      // igual que en `PATCH /seats` (BLOCKED) y en el hospedaje, así nada nuevo se cuela.
       const changesStaffCapacity =
         restData.staffCapacity !== undefined && restData.staffCapacity !== current.staffCapacity;
-      if (changesStaffCapacity || (releaseStaffSeats && releaseStaffSeats.length > 0)) {
-        await TourService.applyStaffSeatsChange(
+      if (
+        changesStaffCapacity ||
+        (releaseStaffSeats && releaseStaffSeats.length > 0) ||
+        (releaseStaffLodgingSlots && releaseStaffLodgingSlots.length > 0)
+      ) {
+        await TourService.applyStaffChange(
           tx,
           id,
+          agencyId,
           releaseStaffSeats ?? [],
+          releaseStaffLodgingSlots ?? [],
           changesStaffCapacity ? restData.staffCapacity : undefined,
         );
-      }
-
-      // Lugares de staff en hospedaje (por hotel) ≤ nuevo cupo de staff. Se avisa en vez de borrar
-      // asignaciones: el operador libera primero las camas de staff sobrantes en Hospedaje.
-      if (changesStaffCapacity && restData.staffCapacity !== undefined) {
-        const maxStaffSlots = await LodgingService.getMaxStaffSlotsPerHotel(tx, id, agencyId);
-        if (maxStaffSlots && maxStaffSlots.count > restData.staffCapacity) {
-          throw new ConflictError(
-            `No puedes reducir los lugares de staff a ${restData.staffCapacity}: el hotel "${maxStaffSlots.hotelName}" tiene ${maxStaffSlots.count} lugares de staff asignados. Libéralos primero en Hospedaje.`,
-            CONFLICT_CODE.STAFF_LODGING_EXCEED_CAPACITY,
-          );
-        }
       }
 
       // Tope de la unidad asignada (2026-11-29): solo cuando el PATCH cambia la capacidad total o el
