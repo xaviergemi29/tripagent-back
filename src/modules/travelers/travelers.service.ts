@@ -332,8 +332,6 @@ export class TravelerService {
       .orderBy(desc(tours.departureDateTime));
 
     // 3. Procesamiento de Reglas de Negocio en memoria
-    // Suma total (solo para isHabitualCompanion y compatibilidad: mezcla divisas).
-    let lifetimeValue = 0;
     // LTV real, por divisa: los importes de tours en MXN y en USD no se suman entre sí.
     const lifetimeValueByCurrency: Partial<
       Record<(typeof passengerRecords)[number]["currency"], number>
@@ -348,7 +346,6 @@ export class TravelerService {
         activeTripsCount++;
         // El LTV solo suma si el viajero fue quien pagó (Titular)
         if (record.isTitular) {
-          lifetimeValue += Number(record.amountPaid);
           lifetimeValueByCurrency[record.currency] =
             (lifetimeValueByCurrency[record.currency] ?? 0) + Number(record.amountPaid);
         }
@@ -372,9 +369,7 @@ export class TravelerService {
       ...traveler,
       metrics: {
         totalTrips: activeTripsCount,
-        lifetimeValue,
         lifetimeValueByCurrency,
-        isHabitualCompanion: lifetimeValue === 0 && activeTripsCount > 0,
       },
       history, // Mandamos la lista procesada en lugar del anidamiento de Drizzle
     };

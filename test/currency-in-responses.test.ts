@@ -106,6 +106,7 @@ describe("Moneda del tour en las respuestas", () => {
       ["MXN", "USD", "USD", "USD", "MXN"],
     );
     assert.deepEqual(body.metrics.lifetimeValueByCurrency, { MXN: 6000, USD: 2000 });
+    assert.deepEqual(Object.keys(body.metrics).sort(), ["lifetimeValueByCurrency", "totalTrips"]);
   });
 
   it("historial del viajero: cada viaje trae destinationType", async () => {
