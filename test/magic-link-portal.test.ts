@@ -22,7 +22,7 @@ function magicTokenWith(status: string, paymentStatus: string, amountPaid: numbe
       agency: {
         id: AGENCY_A,
         name: "Viajes Xalapa",
-        phone: "2281234567",
+        phone: "+522281234567",
         bankAccounts: [
           {
             bankName: "Banco",
@@ -395,7 +395,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
         status: "ACTIVE",
         seatLabel: "4",
         boardingPoint: null,
-        traveler: { fullName: "Ana Torres", whatsappPhone: "2281234567" },
+        traveler: { fullName: "Ana Torres", whatsappPhone: "+522281234567" },
       },
     ] as never;
     mock.method(db.query.magicTokens, "findFirst", (async () => token) as never);
@@ -406,7 +406,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
 
     assert.equal(data.tourInfo.returnDate, "2026-12-21");
     assert.equal(data.groupSize, 4); // numberPassengers del token
-    assert.equal(data.passengers[0].phone, "2281234567");
+    assert.equal(data.passengers[0].phone, "+522281234567");
   });
 
   it("trae las instrucciones post-pago del tour y las políticas generales de la agencia (o null)", async () => {
@@ -487,7 +487,7 @@ describe("Magic Link (portal del viajero): decisiones del PM", () => {
       assert.deepEqual(res.meta.agency, {
         name: "Viajes Xalapa",
         logoPath: "/uploads/logos/agency-a-1.png",
-        phone: "2281234567",
+        phone: "+522281234567",
         phoneCountry: null,
         // Domicilio del responsable para el aviso de privacidad simplificado (2026-11-22).
         address: null,
@@ -675,7 +675,7 @@ describe("Magic Link: solo muestra a los pasajeros vigentes (ACTIVE)", () => {
     assert.deepEqual(data.holderHint, { maskedName: "Ca**** Ru**" });
     assert.equal("prefillData" in data, false);
     const body = JSON.stringify(data);
-    for (const secret of ["Carlos", "carlos@correo.mx", "2281112233", "Ana Torres"]) {
+    for (const secret of ["Carlos", "carlos@correo.mx", "+522281112233", "Ana Torres"]) {
       assert.ok(!body.includes(secret), `PENDING_REGISTRATION expone "${secret}"`);
     }
   });

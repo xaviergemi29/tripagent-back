@@ -594,7 +594,7 @@ export class TourService {
   /**
    * Asigna o cambia el vehículo del tour (decisión del PM, 2026-11-12):
    * 0. Con `templateId`, se reutiliza o crea la unidad de la agencia para esa plantilla del
-   *    catálogo (copia del croquis). Con `vehicleId`, la unidad ya existe.
+   *    catálogo (copia del croquis). Con `vehicleId`, la unidad ya existe y debe venir del catálogo.
    * 1. El vehículo y el tour deben ser de la agencia (404).
    * 2. Candado físico (2026-11-29): los asientos de PASAJERO del croquis deben alcanzar para los
    *    lugares ocupados (con o sin anticipo) más el staff, y dejar al menos un lugar a la venta:
@@ -614,7 +614,11 @@ export class TourService {
       const vehicle = target.templateId
         ? await VehicleTemplatesService.findOrCreateAgencyVehicle(tx, target.templateId, agencyId)
         : await tx.query.vehicles.findFirst({
-            where: and(eq(vehicles.id, target.vehicleId ?? ""), eq(vehicles.agencyId, agencyId)),
+            where: and(
+              eq(vehicles.id, target.vehicleId ?? ""),
+              eq(vehicles.agencyId, agencyId),
+              isNotNull(vehicles.templateId),
+            ),
             columns: { id: true, layoutMap: true },
           });
       if (!vehicle) {

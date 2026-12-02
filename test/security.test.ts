@@ -70,7 +70,7 @@ describe("API: CORS, encabezados, login y límite de intentos", () => {
   it("un 500 nunca expone el mensaje interno: ni SQL de Drizzle ni el texto de un Error genérico", async () => {
     const dbError = new DrizzleQueryError(
       'select * from "travelers" where "whatsapp_phone" = $1',
-      ["2281234567"],
+      ["+522281234567"],
       new Error("connect ECONNREFUSED"),
     );
     for (const error of [dbError, new Error("ruta interna /var/app: secreto")]) {
@@ -244,7 +244,7 @@ describe("API: CORS, encabezados, login y límite de intentos", () => {
         payload: {
           tourId: "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1",
           fullName: "Ana Torres",
-          whatsapp: "2281234567",
+          whatsapp: "+522281234567",
           numberPassengers: 1,
           adultDeclarationAccepted: true,
         },
@@ -288,10 +288,10 @@ describe("Magic Link: el registro del grupo solo se acepta una vez", () => {
     token: "tok",
     mainClient: {
       fullName: "Intruso Pérez",
-      whatsappPhone: "2289999999",
+      whatsappPhone: "+522289999999",
       email: "intruso@mail.com",
       emergencyContactName: "Alguien",
-      emergencyContactPhone: "2281111111",
+      emergencyContactPhone: "+522281111111",
       birthDate: "1988-02-14",
       boardingPoint: "Plaza (06:00)",
     },

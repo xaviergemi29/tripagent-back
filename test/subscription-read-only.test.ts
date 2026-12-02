@@ -264,7 +264,7 @@ describe("Rutas públicas de una agencia en solo lectura", () => {
       payload: {
         tourId: TOUR_ID,
         fullName: "Mariana Ruiz",
-        whatsapp: "2299887766",
+        whatsapp: "+522299887766",
         numberPassengers: 2,
         adultDeclarationAccepted: true,
       },

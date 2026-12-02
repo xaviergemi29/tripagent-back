@@ -40,8 +40,8 @@ const bookingPaid = (id: string, amountPaid: number) => ({
       traveler: {
         id: `trav-${id}`,
         fullName: `Titular ${id}`,
-        whatsappPhone: "2281234567",
-        emergencyContactPhone: "2287654321",
+        whatsappPhone: "+522281234567",
+        emergencyContactPhone: "+522287654321",
       },
     },
   ],
@@ -137,8 +137,8 @@ describe("Centro de Control: derecho a asiento por anticipo cubierto", () => {
       traveler: {
         id: "trav-c1",
         fullName: "Acompañante",
-        whatsappPhone: "2281112222",
-        emergencyContactPhone: "2283334444",
+        whatsappPhone: "+522281112222",
+        emergencyContactPhone: "+522283334444",
       },
     });
     mock.method(db.query.tours, "findFirst", (async () => tour) as never);
@@ -391,7 +391,7 @@ describe("Centro de Control: tour cancelado y reembolsos (decisión del PM, 2026
     ...bookingPaid(id, amountPaid),
     status: "CANCELLED",
     totalPrice,
-    traveler: { id: `trav-${id}`, fullName: `Titular ${id}`, whatsappPhone: "2281234567" },
+    traveler: { id: `trav-${id}`, fullName: `Titular ${id}`, whatsappPhone: "+522281234567" },
     payments: payments.map((payment, i) => ({
       id: `pay-${id}-${i}`,
       method: "TRANSFER",

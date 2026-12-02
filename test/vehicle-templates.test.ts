@@ -7,7 +7,15 @@ import {
   getVehicleCapacity,
   layoutMapSchema,
 } from "../src/shared/utils/vehicle-layout.util.js";
-import { AGENCY_A, USER_A, chain, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
+import {
+  AGENCY_A,
+  USER_A,
+  chain,
+  createTestApp,
+  seatCell,
+  sessionCookie,
+  type TestApp,
+} from "./helpers.js";
 
 // Catálogo de plantillas de vehículos (2026-11-12): croquis tipados (SEAT, DRIVER, WC), capacidad
 // sin operador y asignación desde el catálogo. Desde el 2026-11-25 el croquis no tiene asientos de
@@ -114,17 +122,15 @@ describe("Catálogo de plantillas: croquis de las imágenes", () => {
     assert.deepEqual(layoutMap.at(-1)?.[3], { type: "WC", rowSpan: 1, colSpan: 2 });
   });
 
-  it("el formato anterior (texto, AISLE, null) sigue siendo válido: todo texto es asiento de pasajero", () => {
-    const legacy = [
-      ["01", "02", "AISLE", null],
-      ["03", "04", "AISLE", "05"],
-    ];
-    assert.doesNotThrow(() => layoutMapSchema.parse(legacy));
-    assert.deepEqual(getVehicleCapacity(legacy), { total: 5, passenger: 5 });
+  it("rechaza celdas de texto sueltas (solo SEAT, AISLE, DRIVER, WC y null)", () => {
+    assert.throws(() => layoutMapSchema.parse([["01", "AISLE"]]));
+    assert.doesNotThrow(() =>
+      layoutMapSchema.parse([[{ type: "SEAT", label: "1", kind: "PASSENGER" }, "AISLE", null]]),
+    );
   });
 
   it("rechaza etiquetas repetidas y croquis sin asientos", () => {
-    assert.throws(() => layoutMapSchema.parse([["1", "1"]]), /repetidas/);
+    assert.throws(() => layoutMapSchema.parse([[seatCell("1"), seatCell("1")]]), /repetidas/);
     assert.throws(
       () => layoutMapSchema.parse([[{ type: "DRIVER" }, "AISLE"]]),
       /al menos un asiento/,

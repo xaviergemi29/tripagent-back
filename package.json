@@ -15,7 +15,6 @@
     "format:check": "prettier --check .",
     "tenant:create": "tsx src/db/seed-admin.ts",
     "vehicle-templates:sync": "tsx src/db/sync-vehicle-templates.ts",
-    "phones:normalize": "tsx src/db/normalize-phones.ts",
     "subscription:activate": "tsx src/db/activate-subscription.ts"
   },
   "keywords": [],

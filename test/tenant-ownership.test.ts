@@ -12,6 +12,7 @@ import {
   rowMatches,
   sessionCookie,
   type TestApp,
+  toLayout,
 } from "./helpers.js";
 
 const TOUR_A = "44444444-4444-4444-8444-444444444444";
@@ -20,8 +21,8 @@ const VEHICLE_B = "66666666-6666-4666-8666-666666666666";
 
 const toursTable = [{ id: TOUR_A, agencyId: AGENCY_A, price: 1000, maxCapacity: 20 }];
 const vehiclesTable = [
-  { id: VEHICLE_A, agencyId: AGENCY_A, layoutMap: [["01", "02"]] },
-  { id: VEHICLE_B, agencyId: AGENCY_B, layoutMap: [["01", "02"]] },
+  { id: VEHICLE_A, agencyId: AGENCY_A, templateId: "tpl-1", layoutMap: toLayout([["01", "02"]]) },
+  { id: VEHICLE_B, agencyId: AGENCY_B, templateId: "tpl-1", layoutMap: toLayout([["01", "02"]]) },
 ];
 
 const findIn =
@@ -48,7 +49,7 @@ describe("POST /api/bookings/:id/quick-booking — el tour debe ser de la agenci
 
   const body = {
     fullName: "Cliente Prueba",
-    whatsapp: "5512345678",
+    whatsapp: "+525512345678",
     email: "cliente@test.mx",
     numberPassengers: 2,
   };

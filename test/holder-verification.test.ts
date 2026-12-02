@@ -120,17 +120,17 @@ describe("POST /api/magic-tokens/:token/verify-holder", () => {
   it("número guardado en 10 dígitos (legado) coincide con el E.164 y con los 10 dígitos", async () => {
     mock.method(db.query.magicTokens, "findFirst", (async () =>
       tokenRow("AWAITING_REGISTRATION", {
-        whatsappPhone: "2281112233",
+        whatsappPhone: "+522281112233",
         whatsappCountry: null,
       })) as never);
 
     for (const body of [
       { whatsappPhone: "+522281112233", whatsappCountry: "MX" },
-      { whatsappPhone: "2281112233" },
+      { whatsappPhone: "+522281112233" },
     ]) {
       const res = await verify(app, body, "tok-legado", "10.0.0.2");
       assert.equal(res.statusCode, 200, JSON.stringify(body));
-      assert.equal(res.json().data.prefillData.whatsappPhone, "2281112233");
+      assert.equal(res.json().data.prefillData.whatsappPhone, "+522281112233");
     }
   });
 
@@ -146,7 +146,7 @@ describe("POST /api/magic-tokens/:token/verify-holder", () => {
           "El número no coincide con el titular de esta reserva. Verifica los dígitos o pide ayuda a la agencia.",
         code: "HOLDER_MISMATCH",
       });
-      assert.ok(!res.body.includes("2281112233"));
+      assert.ok(!res.body.includes("+522281112233"));
       assert.ok(!res.body.includes("Carlos"));
     }
   });

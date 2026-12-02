@@ -639,30 +639,13 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal(data.createdCapacity, 2);
     });
 
-    it("formato anterior { roomType, quantity }: se traduce a las camas del tipo", async () => {
+    it("el formato anterior { roomType, quantity } ya no se acepta → 400", async () => {
       createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
       const res = await postRooms({
         hotelName: "Hotel Individual",
-        rooms: [
-          { roomType: "SINGLE", quantity: 2 },
-          { roomType: "MATRIMONIAL", quantity: 1 },
-          { roomType: "DOUBLE_INDIVIDUAL", quantity: 1 },
-          { roomType: "TRIPLE", quantity: 1 },
-          { roomType: "QUADRUPLE", quantity: 1 },
-        ],
+        rooms: [{ roomType: "SINGLE", quantity: 2 }],
       });
-      assert.equal(res.statusCode, 201);
-      const { data } = res.json();
-      assert.equal(data.createdRooms, 6);
-      assert.equal(data.createdCapacity, 1 + 1 + 2 + 2 + 3 + 4);
-      assert.deepEqual(data.hotel.rooms.map(roomSummary), [
-        ["SINGLE", 0, 1, 1],
-        ["SINGLE", 0, 1, 1],
-        ["MATRIMONIAL", 1, 0, 2],
-        ["DOUBLE_INDIVIDUAL", 0, 2, 2],
-        ["TRIPLE", 1, 1, 3],
-        ["QUADRUPLE", 2, 0, 4],
-      ]);
+      assert.equal(res.statusCode, 400);
     });
 
     it("400 por body inválido sin abrir la transacción", async () => {
@@ -1310,7 +1293,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
       const res = await postRooms({
         hotelName: "Hotel Nuevo",
-        phone: "228 123 4567",
+        phone: "+52 228 123 4567",
         phoneCountry: "MX",
         checkInNotes: "  Check-in 3 PM  ",
         stayNotes: "Desayuno incluido",

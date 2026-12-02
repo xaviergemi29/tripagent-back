@@ -43,7 +43,7 @@ const titularSlot = {
   status: "ACTIVE",
   boardingPoint: "Xalapa (06:00)",
   seatLabel: "3A",
-  traveler: { id: TITULAR_ID, whatsappPhone: "2281111111" },
+  traveler: { id: TITULAR_ID, whatsappPhone: "+522281111111" },
 };
 
 const companionSlot = {
@@ -151,7 +151,7 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     passengerId: TITULAR_ID,
     role: "TITULAR",
     fullName: "Nuevo Titular",
-    whatsapp: "2289999999",
+    whatsapp: "+522289999999",
     email: "nuevo@correo.mx",
     isMinor: false,
   };
@@ -198,7 +198,7 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
       existingTraveler: { id: TITULAR_ID },
     });
 
-    const res = await transfer({ ...titularPayload, whatsapp: "2281111111" });
+    const res = await transfer({ ...titularPayload, whatsapp: "+522281111111" });
 
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().data.tokenRegenerated, false);
@@ -211,7 +211,7 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     assert.ok(!("emergencyContactName" in updates.find((u) => u.table === "travelers")!.set));
   });
 
-  it("titular con el mismo número en E.164 (guardado con 10 dígitos): no regenera y confirma la lada", async () => {
+  it("titular con el mismo número en E.164: no regenera y no reescribe el teléfono", async () => {
     const { updates } = fakeTransaction({
       slot: titularSlot,
       existingTraveler: { id: TITULAR_ID },
@@ -226,8 +226,8 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     assert.equal(res.statusCode, 200);
     assert.equal(res.json().data.tokenRegenerated, false);
     const travelerSet = updates.find((u) => u.table === "travelers")!.set;
-    assert.equal(travelerSet.whatsappPhone, "+522281111111");
-    assert.equal(travelerSet.whatsappCountry, "MX");
+    assert.ok(!("whatsappPhone" in travelerSet));
+    assert.ok(!("whatsappCountry" in travelerSet));
   });
 
   it("acompañante menor sin WhatsApp: viajero nuevo CHILD, hereda el abordaje del titular, sin token", async () => {
@@ -264,7 +264,7 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
       passengerId: COMPANION_ID,
       role: "COMPANION",
       fullName: "Adulto Nuevo",
-      whatsapp: "2287777777",
+      whatsapp: "+522287777777",
       email: "adulto@correo.mx",
       isMinor: false,
       inheritTitularBoardingPoint: false,

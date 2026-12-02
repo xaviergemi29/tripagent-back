@@ -21,7 +21,7 @@ function magicToken(status: string, paymentStatus: string) {
       price: 1200,
       depositPerPerson: 300,
       boardingPoints: [],
-      agency: { id: AGENCY_A, name: "Viajes Xalapa", phone: "2281234567", bankAccounts: [] },
+      agency: { id: AGENCY_A, name: "Viajes Xalapa", phone: "+522281234567", bankAccounts: [] },
     },
     booking: {
       id: "booking-1",
@@ -106,6 +106,76 @@ describe("Moneda del tour en las respuestas", () => {
       ["MXN", "USD", "USD", "USD", "MXN"],
     );
     assert.deepEqual(body.metrics.lifetimeValueByCurrency, { MXN: 6000, USD: 2000 });
+  });
+
+  it("historial del viajero: cada viaje trae destinationType", async () => {
+    mock.method(db.query.travelers, "findFirst", (async () => ({
+      id: TRAVELER_ID,
+      agencyId: AGENCY_A,
+      fullName: "Ana Torres",
+    })) as never);
+    let projection: Record<string, unknown> = {};
+    mock.method(db, "select", ((fields: Record<string, unknown>) => {
+      projection = fields;
+      return chain([
+        {
+          id: crypto.randomUUID(),
+          isTitular: true,
+          passengerStatus: "ACTIVE",
+          bookingStatus: "CONFIRMED",
+          amountPaid: 0,
+          currency: "MXN",
+          tourTitle: "Cancún",
+          departureDateTime: "2026-10-01",
+          returnDate: null,
+          cancelledAt: null,
+          destinationType: "INTERNATIONAL",
+        },
+      ]);
+    }) as never);
+
+    const res = await app.inject({
+      method: "GET",
+      url: `/api/travelers/${TRAVELER_ID}/history`,
+      cookies: sessionCookie(app, AGENCY_A, USER_A),
+    });
+
+    assert.equal(res.statusCode, 200);
+    assert.ok("destinationType" in projection);
+    assert.equal(res.json().history[0].destinationType, "INTERNATIONAL");
+  });
+
+  it("listado de viajeros: consulta y devuelve hasNationalTrips y hasInternationalTrips", async () => {
+    const projections: Record<string, unknown>[] = [];
+    mock.method(db, "select", ((fields: Record<string, unknown>) => {
+      projections.push(fields);
+      return chain(
+        "total" in fields
+          ? [{ total: 1 }]
+          : [
+              {
+                id: TRAVELER_ID,
+                fullName: "Ana",
+                hasNationalTrips: true,
+                hasInternationalTrips: false,
+              },
+            ],
+      );
+    }) as never);
+
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/travelers",
+      cookies: sessionCookie(app, AGENCY_A, USER_A),
+    });
+
+    assert.equal(res.statusCode, 200);
+    const listProjection = projections.find((p) => !("total" in p)) ?? {};
+    assert.ok("hasNationalTrips" in listProjection);
+    assert.ok("hasInternationalTrips" in listProjection);
+    const [traveler] = res.json().data;
+    assert.equal(traveler.hasNationalTrips, true);
+    assert.equal(traveler.hasInternationalTrips, false);
   });
 
   it("historial del viajero: estado temporal por viaje con el regreso y la cancelación", async () => {

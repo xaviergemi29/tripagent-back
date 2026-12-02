@@ -408,7 +408,7 @@ describe("Magic Link de una reserva cancelada por la agencia", () => {
       price: 1000,
       depositPerPerson: 500,
       boardingPoints: [],
-      agency: { id: AGENCY_A, name: "Viajes Xalapa", phone: "2281234567", branding: null },
+      agency: { id: AGENCY_A, name: "Viajes Xalapa", phone: "+522281234567", branding: null },
       ...tour,
     },
     booking: {

@@ -97,8 +97,7 @@ export type CustomFields = Record<string, unknown>;
 export const agencies = pgTable("agencies", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: varchar("name", { length: 255 }).notNull(),
-  // WhatsApp oficial en E.164 (+522281234567). Registros anteriores pueden tener 10 dígitos hasta
-  // correr `npm run phones:normalize` (shared/utils/phone.util.ts).
+  // WhatsApp oficial en E.164 (+522281234567), shared/utils/phone.util.ts.
   phone: varchar("phone", { length: 20 }),
   // País del teléfono (ISO 3166-1 alfa-2: MX, US, CA…). Nulo = lada inferida, sin confirmar.
   phoneCountry: varchar("phone_country", { length: 2 }),
@@ -106,9 +105,6 @@ export const agencies = pgTable("agencies", {
   // "/uploads/logos/agency-<id>-<ts>.png". Se sirve en <origen API>/public/… (sin /api).
   // Se sube desde Configuración (POST /agencies/logo); no es una URL externa.
   logoPath: text("logo_path"),
-  // Enlace al aviso de privacidad de la agencia (LFPDPPP). El viajero lo acepta con una casilla
-  // obligatoria al registrarse en el Magic Link (decisión del PM, 2026-11-14). Nulo = sin enlace.
-  privacyNoticeUrl: text("privacy_notice_url"),
   // Políticas generales de la agencia (cancelación, pagos, conducta…), texto libre ≤ 5000.
   // Se imprimen en el estado de cuenta PDF junto con las del tour. Se editan en Configuración.
   policies: text("policies"),
@@ -662,7 +658,7 @@ export const vehicleTemplates = pgTable("vehicle_templates", {
  * Unidades de la agencia que se asignan a los tours (tours.vehicleId).
  * `templateId` indica de qué plantilla del catálogo se creó; `layoutMap` es una COPIA del croquis
  * de la plantilla al momento de crearla, para que los asientos de tours existentes nunca cambien.
- * `templateId` nulo = vehículo anterior al catálogo o creado a mano por API.
+ * Toda unidad nace de una plantilla del catálogo (`templateId` obligatorio).
  */
 export const vehicles = pgTable(
   "vehicles",
@@ -671,9 +667,9 @@ export const vehicles = pgTable(
     agencyId: uuid("agency_id")
       .references(() => agencies.id, { onDelete: "cascade" })
       .notNull(), // 🚀 Multi-Tenant: Cada plantilla pertenece a una sola agencia
-    templateId: uuid("template_id").references(() => vehicleTemplates.id, {
-      onDelete: "set null",
-    }),
+    templateId: uuid("template_id")
+      .references(() => vehicleTemplates.id, { onDelete: "restrict" })
+      .notNull(),
     name: varchar("name", { length: 100 }).notNull(),
     layoutMap: jsonb("layout_map").$type<LayoutMap>().notNull(),
     createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
@@ -682,9 +678,7 @@ export const vehicles = pgTable(
   },
   // Una sola unidad por (agencia, plantilla): la asignación desde el catálogo hace find-or-create.
   (table) => [
-    uniqueIndex("idx_vehicles_agency_template")
-      .on(table.agencyId, table.templateId)
-      .where(sql`${table.templateId} IS NOT NULL`),
+    uniqueIndex("idx_vehicles_agency_template").on(table.agencyId, table.templateId),
     // Unidades de la agencia (GET /vehicles).
     index("idx_vehicles_agency").on(table.agencyId),
   ],

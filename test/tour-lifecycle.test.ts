@@ -3,7 +3,16 @@ import assert from "node:assert/strict";
 import { db } from "../src/db/index.js";
 import { TourService } from "../src/modules/tours/tours.service.js";
 import { BookingStatusService } from "../src/modules/bookings/booking-status.service.js";
-import { AGENCY_A, USER_A, chain, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
+import {
+  AGENCY_A,
+  USER_A,
+  chain,
+  createTestApp,
+  seatCell,
+  sessionCookie,
+  toLayout,
+  type TestApp,
+} from "./helpers.js";
 
 // Decisiones del PM (2026-11-12): candado físico del vehículo, staff en el croquis y blindaje
 // financiero del tour (borrado, moneda/precio congelados, anticipo que resincroniza estados).
@@ -261,7 +270,7 @@ describe("Ciclo de vida del tour", () => {
       ...occupiedTx(),
       vehicles: {
         findFirst: mock.fn(async () => ({
-          layoutMap: [Array.from({ length: seatCount }, (_, i) => String(i + 1))],
+          layoutMap: [Array.from({ length: seatCount }, (_, i) => seatCell(i + 1))],
         })),
       },
     });
@@ -504,10 +513,10 @@ describe("Ciclo de vida del tour", () => {
       mock.method(db.query.vehicles, "findFirst", (async () => ({
         id: VEHICLE_ID,
         name: "Sprinter 14",
-        layoutMap: [
+        layoutMap: toLayout([
           ["01", "02", "AISLE", "03"],
           [{ type: "DRIVER" }, "04", "AISLE", "05"],
-        ],
+        ]),
       })) as never);
 
       const res = await get();
@@ -553,7 +562,7 @@ describe("Ciclo de vida del tour", () => {
     });
 
     function vehicleTx(
-      layoutMap: (string | null)[][],
+      layoutMap: (string | null | object)[][],
       released: unknown[] = [],
       tour: Record<string, unknown> = tourRow,
       groups: unknown[] = [paidGroupOf3],
@@ -571,7 +580,7 @@ describe("Ciclo de vida del tour", () => {
       const del = mock.fn(() => chain([{ seatLabel: "30" }]));
       mockTransaction({
         query: {
-          vehicles: { findFirst: async () => ({ layoutMap }) },
+          vehicles: { findFirst: async () => ({ layoutMap: toLayout(layoutMap) }) },
           bookings: { findMany: async () => groups },
         },
         select: () => chain([tour]),
@@ -590,7 +599,7 @@ describe("Ciclo de vida del tour", () => {
       });
     /** Croquis lineal de `n` asientos de pasajero. */
     const seats = (n: number) => [
-      Array.from({ length: n }, (_, i) => String(i + 1).padStart(2, "0")),
+      Array.from({ length: n }, (_, i) => seatCell(String(i + 1).padStart(2, "0"))),
     ];
 
     it("unidad más chica que los lugares ocupados → 409 sin escribir", async () => {

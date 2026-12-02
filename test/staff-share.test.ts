@@ -20,6 +20,7 @@ import {
   rowMatches,
   sessionCookie,
   type TestApp,
+  seatCell,
 } from "./helpers.js";
 
 // Enlace de staff (regla 26, 2026-11-22): croquis y pasajeros de solo lectura para el coordinador.
@@ -33,8 +34,8 @@ const SECRET_MAGIC_TOKEN = "magic-token-no-publicar";
 
 const SPRINTER_LAYOUT = [
   [{ type: "DRIVER" }, null, { type: "SEAT", label: "1", kind: "PASSENGER" }],
-  ["2", "AISLE", "3"],
-  ["10", "AISLE", "11"],
+  [seatCell("2"), "AISLE", seatCell("3")],
+  [seatCell("10"), "AISLE", seatCell("11")],
 ];
 
 /** Fila del tour como la devolvería la consulta pública (con columnas de más para la prueba). */

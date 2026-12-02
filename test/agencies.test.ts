@@ -21,7 +21,6 @@ const fullAgencyRow = (id: string) => ({
   email: "privado@agencia.test",
   address: "Calle 1",
   logoPath: null,
-  privacyNoticeUrl: null,
   policies: null,
   subscriptionStatus: "trialing",
   trialEndsAt: null,
@@ -168,7 +167,7 @@ describe("PATCH /api/agencies (datos de la agencia)", () => {
   // Lo que envía `AgencyTab`: solo los campos del perfil (las cuentas tienen sus endpoints).
   const formBody = {
     name: "Agencia Prueba",
-    phone: "5512345678",
+    phone: "+525512345678",
     email: "privado@agencia.test",
     address: "Calle 1",
   };

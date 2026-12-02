@@ -51,20 +51,3 @@ export function fillEmptyTravelerFields(
   }
   return patch;
 }
-
-/**
- * Confirma la lada de un WhatsApp anterior al selector de país (2026-11-16): si el viajero
- * encontrado no tiene país (`whatsappCountry` nulo = lada inferida) y quien captura sí lo eligió,
- * se guardan el país y el número en E.164. Es el **mismo número** (la búsqueda ya lo comparó), así
- * que no cambia la identidad del viajero; un país ya confirmado nunca se sobrescribe.
- */
-export function confirmLegacyPhone(
-  existing: { whatsappCountry?: string | null | undefined },
-  incoming: {
-    whatsappPhone?: string | null | undefined;
-    whatsappCountry?: string | null | undefined;
-  },
-): { whatsappPhone?: string; whatsappCountry?: string } {
-  if (existing.whatsappCountry || !incoming.whatsappCountry || !incoming.whatsappPhone) return {};
-  return { whatsappPhone: incoming.whatsappPhone, whatsappCountry: incoming.whatsappCountry };
-}

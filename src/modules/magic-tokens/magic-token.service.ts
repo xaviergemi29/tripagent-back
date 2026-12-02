@@ -37,7 +37,7 @@ export class MagicTokenService {
 
   /**
    * Verificación del titular del Magic Link (`POST /:token/verify-holder`): el WhatsApp capturado
-   * debe ser el del titular de la reserva del token (E.164 y 10 dígitos anteriores, `isSamePhone`),
+   * debe ser el del titular de la reserva del token (E.164, `isSamePhone`),
    * dentro de la agencia del token. Solo mientras la reserva espera el registro (si no → 409
    * `REGISTRATION_CLOSED`). Si coincide, emite el token del titular (24 h) y los datos para prellenar
    * el formulario; si no, `MISMATCH` sin revelar el número guardado.
@@ -99,7 +99,7 @@ export class MagicTokenService {
       expiresAt,
       prefillData: {
         fullName: traveler.fullName || "",
-        // E.164 (o 10 dígitos de registros anteriores) + país; país nulo = sin confirmar.
+        // E.164 + país; país nulo = sin confirmar.
         whatsappPhone: traveler.whatsappPhone || "",
         whatsappCountry: traveler.whatsappCountry ?? null,
         email: traveler.email || "",
@@ -129,7 +129,6 @@ export class MagicTokenService {
                 email: true,
                 address: true,
                 policies: true,
-                privacyNoticeUrl: true,
                 logoPath: true,
               },
               with: {
@@ -235,8 +234,6 @@ export class MagicTokenService {
           reservedSeats: magicToken.numberPassengers,
         },
         agencyName: agency.name,
-        // Aviso de privacidad de la agencia (enlace junto a la casilla obligatoria del registro).
-        agencyPrivacyNoticeUrl: agency.privacyNoticeUrl ?? null,
         // Políticas generales de la agencia (texto plano, regla 17): el modal "Políticas de Viaje y
         // Aviso de Privacidad" las muestra junto a la casilla obligatoria del registro.
         agencyPolicies: agency.policies?.trim() || null,

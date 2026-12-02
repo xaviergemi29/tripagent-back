@@ -22,12 +22,6 @@ export const baseAgencySchema = z.object({
     .union([z.string().trim(), z.literal("")])
     .nullish()
     .transform((e) => (e === "" ? null : e)),
-
-  // Enlace al aviso de privacidad (LFPDPPP), opcional. Vacío → null; sin enviar → no cambia.
-  privacyNoticeUrl: z
-    .union([z.url("El aviso de privacidad debe ser un enlace válido (https://…)"), z.literal("")])
-    .nullish()
-    .transform((value) => (value === "" ? null : value)),
 });
 
 /**

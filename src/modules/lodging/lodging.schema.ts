@@ -1,18 +1,11 @@
 import z from "zod";
-import {
-  LODGING_ROOM_STATUSES,
-  LODGING_ROOM_TYPES,
-} from "../../shared/constants/domain.constants.js";
+import { LODGING_ROOM_STATUSES } from "../../shared/constants/domain.constants.js";
 import {
   phoneCountrySchema,
   phoneSchema,
   refinePhoneCountry,
 } from "../../shared/schemas/phone.schema.js";
-import {
-  getRoomBedsError,
-  LEGACY_ROOM_TYPE_BEDS,
-  LODGING_BED_LIMITS,
-} from "../../shared/utils/lodging-room.util.js";
+import { getRoomBedsError, LODGING_BED_LIMITS } from "../../shared/utils/lodging-room.util.js";
 
 /** Máximo de habitaciones de una misma configuración por envío (contador del modal). */
 export const LODGING_MAX_ROOMS_PER_TYPE = 50;
@@ -51,19 +44,6 @@ const roomBatchSchema = z
     const error = getRoomBedsError(room);
     if (error) ctx.addIssue({ code: "custom", message: error });
   });
-
-/**
- * Compatibilidad con clientes anteriores: `{ roomType, quantity }` (sin camas) se traduce a las
- * camas del tipo heredado. Si llega cualquier campo de camas, manda el formato nuevo.
- */
-const legacyRoomBatchToBeds = (value: unknown): unknown => {
-  if (typeof value !== "object" || value === null) return value;
-  if ("matrimonialBeds" in value || "singleBeds" in value) return value;
-  if (!("roomType" in value)) return value;
-  const roomType = LODGING_ROOM_TYPES.find((type) => type === value.roomType);
-  if (!roomType) return value;
-  return { ...value, ...LEGACY_ROOM_TYPE_BEDS[roomType] };
-};
 
 /** Largo máximo de cada nota del hotel (columnas varchar(160)). */
 export const LODGING_HOTEL_NOTES_MAX_LENGTH = 160;
@@ -113,10 +93,7 @@ export const createLodgingRoomsBodySchema = z
     hotelName: hotelNameSchema,
     ...hotelDetailsShape,
     rooms: z
-      .array(
-        z.preprocess(legacyRoomBatchToBeds, roomBatchSchema),
-        "Indica las habitaciones a crear",
-      )
+      .array(roomBatchSchema, "Indica las habitaciones a crear")
       .min(1, "Agrega al menos una habitación")
       .max(
         LODGING_MAX_ROOM_CONFIGS_PER_REQUEST,

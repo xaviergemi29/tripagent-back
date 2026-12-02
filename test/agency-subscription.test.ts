@@ -175,7 +175,7 @@ describe("PATCH /api/agencies no toca la suscripción", () => {
       cookies: sessionCookie(app, AGENCY_A, USER_A),
       payload: {
         name: "Bruji Tours",
-        phone: "2281234567",
+        phone: "+522281234567",
         email: "hola@bruji.mx",
         clabeNumber: "012180015549201823",
         subscriptionStatus: "active",

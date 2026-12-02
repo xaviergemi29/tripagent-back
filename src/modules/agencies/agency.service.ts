@@ -20,7 +20,6 @@ export class Agency {
         email: true,
         address: true,
         logoPath: true,
-        privacyNoticeUrl: true,
         policies: true,
         subscriptionStatus: true,
         trialEndsAt: true,
@@ -69,11 +68,10 @@ export class Agency {
       .set({
         name: body.name,
         phone: body.phone,
-        // El teléfono siempre viaja en el cuerpo: sin país (cliente anterior) queda sin confirmar.
+        // El teléfono siempre viaja en el cuerpo; sin país queda sin confirmar.
         phoneCountry: body.phoneCountry ?? null,
         email: body.email,
         ...(body.address !== undefined && { address: body.address }),
-        ...(body.privacyNoticeUrl !== undefined && { privacyNoticeUrl: body.privacyNoticeUrl }),
         updatedByUserId: userId,
         updatedAt: new Date().toISOString(),
       })
@@ -86,7 +84,6 @@ export class Agency {
         email: agencies.email,
         address: agencies.address,
         logoPath: agencies.logoPath,
-        privacyNoticeUrl: agencies.privacyNoticeUrl,
         policies: agencies.policies,
         subscriptionStatus: agencies.subscriptionStatus,
         trialEndsAt: agencies.trialEndsAt,

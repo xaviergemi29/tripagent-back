@@ -15,7 +15,7 @@ const DEPARTED_TOUR_ID = "33333333-3333-4333-8333-333333333337";
 const agencyRow = {
   id: AGENCY_A,
   name: "Agencia Prueba",
-  phone: "5512345678",
+  phone: "+525512345678",
   logoPath: "/uploads/logos/agency-a-1.png",
   email: "privado@agencia.test",
   subscriptionStatus: "active",

@@ -10,10 +10,10 @@ const travelerRow = {
   id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
   agencyId: AGENCY_A,
   fullName: "Viajero Frecuente",
-  whatsappPhone: "5512345678",
+  whatsappPhone: "+525512345678",
   email: "viajero@test.mx",
   emergencyContactName: "Contacto Secreto",
-  emergencyContactPhone: "5599999999",
+  emergencyContactPhone: "+525599999999",
   medicalNotes: "Alergia confidencial",
   birthDate: "1990-05-10",
   customFields: { interno: "dato-interno" },
@@ -26,7 +26,7 @@ const travelerRow = {
 const validToken = { agencyId: AGENCY_A };
 
 const lookupUrl = (phone = travelerRow.whatsappPhone) =>
-  `/api/magic-tokens/token-de-prueba/lookup-traveler?phone=${phone}`;
+  `/api/magic-tokens/token-de-prueba/lookup-traveler?phone=${encodeURIComponent(phone)}`;
 
 describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
   let app: TestApp;
@@ -61,8 +61,7 @@ describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
       emergencyContactPhone: travelerRow.emergencyContactPhone,
       birthDate: travelerRow.birthDate,
     });
-    // La búsqueda se limita a la agencia del token, no a una enviada por el cliente. Los 10 dígitos
-    // de un cliente anterior llegan al servicio ya normalizados a E.164 (México).
+    // La búsqueda se limita a la agencia del token, no a una enviada por el cliente.
     assert.deepEqual(find.mock.calls[0]?.arguments, ["+525512345678", AGENCY_A]);
   });
 
@@ -92,7 +91,7 @@ describe("GET /api/magic-tokens/:token/lookup-traveler (ruta pública)", () => {
 
     const res = await app.inject({
       method: "GET",
-      url: lookupUrl("5500000000"),
+      url: lookupUrl("+525500000000"),
       headers: holderHeaders("token-de-prueba"),
     });
 

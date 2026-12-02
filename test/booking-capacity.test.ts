@@ -125,7 +125,7 @@ describe("Cupo y sobreventa", () => {
         cookies: sessionCookie(app, AGENCY_A, USER_A),
         payload: {
           fullName: "Laura Méndez",
-          whatsapp: "2281234567",
+          whatsapp: "+522281234567",
           email: "laura@correo.mx",
           numberPassengers,
         },
@@ -192,7 +192,7 @@ describe("Cupo y sobreventa", () => {
         payload: {
           tourId: TOUR_ID,
           fullName: "Mariana Ruiz",
-          whatsapp: "2299887766",
+          whatsapp: "+522299887766",
           numberPassengers: 2,
           adultDeclarationAccepted: true,
           ...payload,

@@ -3,11 +3,9 @@ import { z } from "zod";
 /**
  * Croquis de un vehículo (`layoutMap`): matriz de filas × columnas, de adelante hacia atrás.
  *
- * Cada celda es una de estas (formato 2026-11-12; las celdas de texto son el formato anterior y
- * siguen siendo válidas, así que los vehículos existentes no requieren migración de datos):
+ * Cada celda es una de estas:
  * - `null` → espacio vacío (o celda cubierta por un WC que se extiende con `rowSpan`/`colSpan`).
  * - `"AISLE"` → pasillo.
- * - cualquier otro texto → asiento de pasajero con esa etiqueta (formato anterior).
  * - `{ type: "SEAT", label, kind }` → asiento de pasajero (`kind` siempre "PASSENGER"). El staff no
  *   tiene asiento fijo en el croquis: la agencia bloquea los suyos en cada tour (`staffCapacity`).
  * - `{ type: "DRIVER" }` → operador (chofer). Nunca cuenta como asiento.
@@ -27,7 +25,7 @@ const spanSchema = z.number().int().min(1).max(4).optional();
 
 export const layoutCellSchema = z.union([
   z.null(),
-  z.string().trim().min(1).max(10), // "AISLE" o etiqueta de asiento de pasajero (formato anterior)
+  z.literal("AISLE"),
   z.object({
     type: z.literal("SEAT"),
     label: seatLabelSchema,
@@ -67,7 +65,7 @@ export interface LayoutSeat {
 /** Asiento de la celda, o null si la celda no es un asiento (vacío, pasillo, operador, WC). */
 export const getSeatFromCell = (cell: LayoutCell): Omit<LayoutSeat, "row" | "col"> | null => {
   if (cell === null || cell === undefined) return null;
-  if (typeof cell === "string") return cell === "AISLE" ? null : { label: cell, kind: "PASSENGER" };
+  if (typeof cell === "string") return null;
   if (cell.type === "SEAT") return { label: cell.label, kind: cell.kind ?? "PASSENGER" };
   return null;
 };

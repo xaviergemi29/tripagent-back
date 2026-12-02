@@ -34,14 +34,14 @@ describe("A2. fillEmptyTravelerFields: solo completa campos vacíos", () => {
           fullName: "Bromista",
           email: "otro@correo.mx",
           emergencyContactName: "Luis Torres",
-          emergencyContactPhone: "2281112222",
+          emergencyContactPhone: "+522281112222",
           medicalNotes: "",
           birthDate: "1990-05-01",
         },
       ),
       {
         emergencyContactName: "Luis Torres",
-        emergencyContactPhone: "2281112222",
+        emergencyContactPhone: "+522281112222",
         birthDate: "1990-05-01",
       },
     );
@@ -68,10 +68,10 @@ describe("A1 y A2. Registro público del Magic Link", () => {
     token: "tok",
     mainClient: {
       fullName: "Nombre Distinto",
-      whatsappPhone: "2281234567",
+      whatsappPhone: "+522281234567",
       email: "nuevo@correo.mx",
       emergencyContactName: "Luis Torres",
-      emergencyContactPhone: "2281112222",
+      emergencyContactPhone: "+522281112222",
       birthDate: "1990-05-01",
       boardingPoint: "Plaza (06:00)",
     },
@@ -250,7 +250,7 @@ describe("A1 y A2. Registro público del Magic Link", () => {
   });
 
   it("el mismo número en 10 dígitos (registro anterior) y en E.164 cuenta como el verificado", async () => {
-    fakeRegistration({ holderPhone: "2281234567" });
+    fakeRegistration({ holderPhone: "+522281234567" });
 
     const res = await register({
       ...payload,

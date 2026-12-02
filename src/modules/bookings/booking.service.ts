@@ -43,11 +43,8 @@ import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
 import { assertTourNotInAuditMode } from "../../shared/utils/tour-audit-mode.util.js";
 import { BookingLedgerService } from "./booking-ledger.service.js";
 import { LodgingService } from "../lodging/lodging.service.js";
-import {
-  confirmLegacyPhone,
-  fillEmptyTravelerFields,
-} from "../../shared/utils/traveler-merge.util.js";
-import { isSamePhone, phoneLookupCandidates } from "../../shared/utils/phone.util.js";
+import { fillEmptyTravelerFields } from "../../shared/utils/traveler-merge.util.js";
+import { isSamePhone } from "../../shared/utils/phone.util.js";
 import type { CountryCode } from "libphonenumber-js";
 import {
   CONFLICT_CODE,
@@ -169,8 +166,7 @@ export class BookingService {
       const existingTitular = await tx.query.travelers.findFirst({
         where: and(
           eq(travelers.agencyId, agencyId),
-          // E.164 y, mientras convivan, los 10 dígitos anteriores del mismo número.
-          inArray(travelers.whatsappPhone, phoneLookupCandidates(payload.mainClient.whatsappPhone)),
+          eq(travelers.whatsappPhone, payload.mainClient.whatsappPhone),
           isNull(travelers.deletedAt),
         ),
       });
@@ -183,12 +179,8 @@ export class BookingService {
       }
 
       if (existingTitular) {
-        // Solo se completan los campos vacíos del perfil (decisión del PM, 2026-11-14) y, si el
-        // número era anterior al selector de lada, se confirma con el país que eligió el cliente.
-        const patch = {
-          ...fillEmptyTravelerFields(existingTitular, payload.mainClient),
-          ...confirmLegacyPhone(existingTitular, payload.mainClient),
-        };
+        // Solo se completan los campos vacíos del perfil (decisión del PM, 2026-11-14).
+        const patch = fillEmptyTravelerFields(existingTitular, payload.mainClient);
         if (Object.keys(patch).length > 0) {
           await tx
             .update(travelers)
@@ -241,7 +233,7 @@ export class BookingService {
             ? await tx.query.travelers.findFirst({
                 where: and(
                   eq(travelers.agencyId, agencyId),
-                  inArray(travelers.whatsappPhone, phoneLookupCandidates(comp.whatsappPhone)),
+                  eq(travelers.whatsappPhone, comp.whatsappPhone),
                   isNull(travelers.deletedAt),
                 ),
               })
@@ -249,10 +241,7 @@ export class BookingService {
 
           if (existingComp) {
             // Solo se completan los campos vacíos del perfil (decisión del PM, 2026-11-14).
-            const patch = {
-              ...fillEmptyTravelerFields(existingComp, comp),
-              ...confirmLegacyPhone(existingComp, comp),
-            };
+            const patch = fillEmptyTravelerFields(existingComp, comp);
             if (Object.keys(patch).length > 0) {
               await tx
                 .update(travelers)
@@ -505,7 +494,7 @@ export class BookingService {
     const existingTitular = await tx.query.travelers.findFirst({
       where: and(
         eq(travelers.agencyId, tour.agencyId),
-        inArray(travelers.whatsappPhone, phoneLookupCandidates(whatsapp)),
+        eq(travelers.whatsappPhone, whatsapp),
         isNull(travelers.deletedAt),
       ),
     });
@@ -1058,7 +1047,7 @@ export class BookingService {
         ? await tx.query.travelers.findFirst({
             where: and(
               eq(travelers.agencyId, agencyId),
-              inArray(travelers.whatsappPhone, phoneLookupCandidates(whatsapp)),
+              eq(travelers.whatsappPhone, whatsapp),
               isNull(travelers.deletedAt),
             ),
           })
@@ -1082,10 +1071,6 @@ export class BookingService {
           .update(travelers)
           .set({
             ...identityPatch,
-            ...confirmLegacyPhone(existingTraveler, {
-              whatsappPhone: whatsapp,
-              whatsappCountry: data.whatsappCountry,
-            }),
             ...(data.emergencyContactName !== undefined && {
               emergencyContactName: data.emergencyContactName,
             }),

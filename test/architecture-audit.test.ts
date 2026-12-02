@@ -444,8 +444,8 @@ describe("Auditoría 2026-11-15", () => {
                     traveler: {
                       id: "t1",
                       fullName: "Titular",
-                      whatsappPhone: "2281234567",
-                      emergencyContactPhone: "2287654321",
+                      whatsappPhone: "+522281234567",
+                      emergencyContactPhone: "+522287654321",
                     },
                   },
                 ],

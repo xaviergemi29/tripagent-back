@@ -1,17 +1,4 @@
-import {
-  ilike,
-  or,
-  count,
-  desc,
-  eq,
-  and,
-  inArray,
-  isNull,
-  ne,
-  sql,
-  getTableColumns,
-} from "drizzle-orm";
-import { phoneLookupCandidates } from "../../shared/utils/phone.util.js";
+import { ilike, or, count, desc, eq, and, isNull, ne, sql, getTableColumns } from "drizzle-orm";
 import { ConflictError } from "../../shared/errors/domain-errors.js";
 import { db } from "../../db/index.js";
 import { getTourTemporalStatus } from "../../shared/utils/tour-status.util.js";
@@ -22,15 +9,12 @@ import type { GetTravelersQuery, UpdateTravelerBody } from "./travelers.schema.j
 /** Mensaje del 409 por WhatsApp repetido (el mismo que el del índice único en las rutas). */
 const DUPLICATE_PHONE_MESSAGE = "Ya existe un viajero registrado con ese WhatsApp";
 
-/**
- * Mientras convivan el E.164 y los 10 dígitos anteriores, el índice único (agencia, WhatsApp) no
- * detecta que `+522281234567` y `2281234567` son el mismo número: se revisa aquí (→ 409).
- */
+/** Revisa antes de escribir que otro viajero vigente no tenga ya ese WhatsApp (→ 409). */
 async function assertPhoneAvailable(e164: string, agencyId: string, exceptId?: string) {
   const duplicate = await db.query.travelers.findFirst({
     where: and(
       eq(travelers.agencyId, agencyId),
-      inArray(travelers.whatsappPhone, phoneLookupCandidates(e164)),
+      eq(travelers.whatsappPhone, e164),
       isNull(travelers.deletedAt),
       exceptId ? ne(travelers.id, exceptId) : undefined,
     ),
@@ -51,8 +35,7 @@ export class TravelerService {
   static async findSingleTravelerByPhone(phone: string, agencyId: string) {
     return db.query.travelers.findFirst({
       where: and(
-        // `phone` ya viene en E.164; también se buscan los 10 dígitos de registros anteriores.
-        inArray(travelers.whatsappPhone, phoneLookupCandidates(phone)),
+        eq(travelers.whatsappPhone, phone),
         eq(travelers.agencyId, agencyId),
         isNull(travelers.deletedAt),
       ),

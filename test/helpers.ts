@@ -56,13 +56,14 @@ const toCamel = (column: string) => column.replace(/_([a-z])/g, (_, c: string) =
 
 /**
  * Simula cómo Postgres evaluaría un `where` de Drizzle formado por condiciones `eq(col, valor)`
- * `isNull(col)` e `inArray(col, [...])` unidas con `and(...)`, contra una fila con claves camelCase (como Drizzle).
+ * `isNull(col)`, `isNotNull(col)` e `inArray(col, [...])` unidas con `and(...)`, contra una fila con claves camelCase (como Drizzle).
  * Si el WHERE usa cualquier otro operador lanza un error, para no dar falsos positivos.
  */
 export function rowMatches(where: SQL | undefined, row: Record<string, unknown>): boolean {
   if (!where) return true;
   const { sql, params } = dialect.sqlToQuery(where);
-  const condition = /"\w+"\."(\w+)" (?:= \$(\d+)|is null|in \(((?:\$\d+(?:, )?)+)\))/g;
+  const condition =
+    /"\w+"\."(\w+)" (?:= \$(\d+)|(is not null)|is null|in \(((?:\$\d+(?:, )?)+)\))/g;
 
   const leftover = sql
     .replace(condition, "")
@@ -70,8 +71,9 @@ export function rowMatches(where: SQL | undefined, row: Record<string, unknown>)
     .trim();
   if (leftover) throw new Error(`rowMatches no soporta este WHERE: ${sql}`);
 
-  return [...sql.matchAll(condition)].every(([, column, paramIndex, inList]) => {
+  return [...sql.matchAll(condition)].every(([, column, paramIndex, notNull, inList]) => {
     const value = row[toCamel(column!)];
+    if (notNull) return value != null;
     if (inList) {
       const options = [...inList.matchAll(/\$(\d+)/g)].map(([, n]) => params[Number(n) - 1]);
       return options.includes(value);
@@ -97,3 +99,16 @@ export function chain(result: unknown): unknown {
   );
   return proxy;
 }
+
+/** Celda de asiento de pasajero del croquis (único formato de asiento válido). */
+export const seatCell = (label: string | number) => ({
+  type: "SEAT" as const,
+  label: String(label),
+  kind: "PASSENGER" as const,
+});
+
+/** Convierte etiquetas sueltas ("01", null, "AISLE") en celdas de croquis válidas. */
+export const toLayout = (rows: (string | null | object)[][]) =>
+  rows.map((row) =>
+    row.map((cell) => (typeof cell === "string" && cell !== "AISLE" ? seatCell(cell) : cell)),
+  );

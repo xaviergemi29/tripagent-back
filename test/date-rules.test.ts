@@ -31,10 +31,10 @@ describe("Reglas de fechas", () => {
 
   const mainClient = {
     fullName: "Ana Torres",
-    whatsappPhone: "2281234567",
+    whatsappPhone: "+522281234567",
     email: "ana@correo.mx",
     emergencyContactName: "Luis Torres",
-    emergencyContactPhone: "2281112222",
+    emergencyContactPhone: "+522281112222",
     boardingPoint: "Plaza (06:00)",
   };
   const register = (birthDate: string | undefined, companionBirthDate?: string) =>
@@ -53,7 +53,7 @@ describe("Reglas de fechas", () => {
                   fullName: "Leo Torres",
                   passengerType: "CHILD",
                   emergencyContactName: "Luis Torres",
-                  emergencyContactPhone: "2281112222",
+                  emergencyContactPhone: "+522281112222",
                   birthDate: companionBirthDate,
                   boardingPoint: "Plaza (06:00)",
                 },
