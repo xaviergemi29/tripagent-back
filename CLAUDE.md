@@ -41,7 +41,7 @@ src/
 │   ├── storage/uploads.ts              # ★ única implementación de archivos
 │   └── utils/                          # reglas puras (ver "Utilidades obligatorias")
 └── modules/<dominio>/{<dominio>.routes.ts, .schema.ts, .service.ts}   # bookings usa singular (booking.*)
-drizzle/              # migraciones 0000…0056 (todas aplicadas en Neon); meta/ generado, no editar
+drizzle/              # migraciones 0000…0057 (todas aplicadas en Neon); meta/ generado, no editar
 public/uploads/{brochures,logos}/   # archivos subidos (en .gitignore)
 test/                 # fuera de src/ (tsc no las compila)
 ```
@@ -81,7 +81,7 @@ test/                 # fuera de src/ (tsc no las compila)
 - Timestamps `mode: "string"`; asigna `updatedAt: new Date().toISOString()` en cada update (no hay trigger).
 - Borrado lógico (`deletedAt`) en tours, viajeros y reservas; las lecturas filtran `isNull(x.deletedAt)`. No hay borrados físicos.
 - **Schemas Zod:** sin `.default()` en un schema base que se reutilice con `.partial()` para PATCH; los defaults solo en `createTourBodySchema`. `brochureUrl` y `logoPath` no son escribibles por body.
-- Cambiar el esquema: edita `schema.ts` → `npm run db:generate` → revisa el SQL → `db:migrate` solo con autorización. `phone_normalization_backup` vive fuera de Drizzle (nunca `db:push`). Con tablas grandes, crea índices a mano con `CREATE INDEX CONCURRENTLY`.
+- Cambiar el esquema: edita `schema.ts` → `npm run db:generate` → revisa el SQL → `db:migrate` solo con autorización y por una sola persona (OBS-045). `phone_normalization_backup` vive fuera de Drizzle (nunca `db:push`). Con tablas grandes, crea índices a mano con `CREATE INDEX CONCURRENTLY`.
 
 ## Transacciones y concurrencia
 

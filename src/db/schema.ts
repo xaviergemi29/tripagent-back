@@ -17,10 +17,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import type { LayoutMap } from "../shared/utils/vehicle-layout.util.js";
-import {
-  LODGING_DELETION_ACTIONS,
-  LODGING_ROOM_STATUSES,
-} from "../shared/constants/domain.constants.js";
+import { LODGING_DELETION_ACTIONS } from "../shared/constants/domain.constants.js";
 
 export const CURRENCIES = pgEnum("currency", ["MXN", "USD"]);
 export const DESTINATION_TYPE = pgEnum("destination_type", ["NATIONAL", "INTERNATIONAL"]);
@@ -80,8 +77,6 @@ export const PASSENGER_TYPE = pgEnum("passenger_type", ["ADULT", "CHILD"]);
 
 export const AGENCY_ROLES = pgEnum("agency_roles", ["ADMIN", "SALES", "GUIDE"]);
 
-// Estado de la habitación con el hotel (regla 27): consultada o confirmada.
-export const LODGING_ROOM_STATUS = pgEnum("lodging_room_status", LODGING_ROOM_STATUSES);
 // Acción de la bitácora de borrados del hospedaje (OBS-047).
 export const LODGING_DELETION_ACTION = pgEnum("lodging_deletion_action", LODGING_DELETION_ACTIONS);
 
@@ -792,7 +787,6 @@ export const tourHotelRooms = pgTable(
     singleBeds: integer("single_beds").notNull(),
     capacity: integer("capacity").notNull(),
     position: integer("position").notNull(),
-    status: LODGING_ROOM_STATUS("status").default("CONSULTED").notNull(),
     createdAt: timestamp("created_at", { mode: "string", withTimezone: true })
       .defaultNow()
       .notNull(),

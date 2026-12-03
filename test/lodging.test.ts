@@ -106,7 +106,6 @@ const room = (id: string, hotelId: string, overrides: Row = {}): Row => {
     capacity: getRoomCapacity(roomBeds),
     position: 1,
     roomNumber: null,
-    status: "CONSULTED",
     ...overrides,
   };
 };
@@ -403,7 +402,6 @@ describe("Hospedaje del tour: /api/lodging", () => {
         capacity: 2,
         position: 1,
         roomNumber: "101",
-        status: "CONSULTED",
         slots: [],
       });
       assert.deepEqual(
@@ -500,7 +498,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
   describe("POST /lodging/:tourId/rooms", () => {
     const roomSummary = (r: Row) => [r.matrimonialBeds, r.singleBeds, r.capacity];
 
-    it("crea el hotel con habitaciones por camas, sin número, CONSULTED y posición 1..n en el orden del body", async () => {
+    it("crea el hotel con habitaciones por camas, sin número y posición 1..n en el orden del body", async () => {
       const fake = createFakeLodgingDb({ tours: [tour(TOUR_ID)] });
 
       const res = await postRooms({
@@ -514,13 +512,13 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal(data.createdRooms, 5);
       assert.equal(data.createdCapacity, 2 + 2 + 3 + 3 + 6);
       assert.deepEqual(
-        data.hotel.rooms.map((r: Row) => [r.position, ...roomSummary(r), r.roomNumber, r.status]),
+        data.hotel.rooms.map((r: Row) => [r.position, ...roomSummary(r), r.roomNumber]),
         [
-          [1, 1, 0, 2, null, "CONSULTED"],
-          [2, 0, 2, 2, null, "CONSULTED"],
-          [3, 1, 1, 3, null, "CONSULTED"],
-          [4, 0, 3, 3, null, "CONSULTED"],
-          [5, 2, 2, 6, null, "CONSULTED"],
+          [1, 1, 0, 2, null],
+          [2, 0, 2, 2, null],
+          [3, 1, 1, 3, null],
+          [4, 0, 3, 3, null],
+          [5, 2, 2, 6, null],
         ],
       );
       assert.deepEqual(Object.keys(data.hotel.rooms[0]).sort(), [
@@ -531,13 +529,13 @@ describe("Hospedaje del tour: /api/lodging", () => {
         "roomNumber",
         "singleBeds",
         "slots",
-        "status",
       ]);
       const hotelInsert = fake.writes.find((w) => w.table === "tour_hotels")?.values as Row;
       assert.equal(hotelInsert.createdByUserId, USER_A);
       assert.equal(hotelInsert.agencyId, AGENCY_A);
       const roomInsert = fake.writes.find((w) => w.table === "tour_hotel_rooms")?.values as Row[];
       assert.ok(roomInsert.every((r) => r.agencyId === AGENCY_A && r.tourId === TOUR_ID));
+      assert.ok(roomInsert.every((r) => !("status" in r)));
       assert.deepEqual(fake.tables.tour_hotel_rooms.map(roomSummary), [
         [1, 0, 2],
         [0, 2, 2],
@@ -684,7 +682,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
         const fake = createFakeLodgingDb(baseTables());
         for (const [method, url, payload] of [
           ["POST", `/api/lodging/${TOUR_ID}/rooms`, { hotelName: "H", rooms: [beds(1, 1)] }],
-          ["PATCH", roomUrl(ROOM_MAT), { status: "CONFIRMED" }],
+          ["PATCH", roomUrl(ROOM_MAT), { roomNumber: "300" }],
           [
             "POST",
             `${roomUrl(ROOM_MAT)}/assignments`,
@@ -723,7 +721,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal(res.statusCode, 200);
       const { room: updated } = res.json().data;
       assert.equal(updated.roomNumber, "204");
-      assert.equal(updated.status, "CONSULTED");
+      assert.equal("status" in updated, false);
       assert.deepEqual(updated.slots, [
         { slotIndex: 1, bookingPassengerId: P_SOLO, isStaff: false },
       ]);
@@ -751,31 +749,27 @@ describe("Hospedaje del tour: /api/lodging", () => {
       assert.equal((await patchRoom(ROOM_MAT, { roomNumber: "101" })).statusCode, 200);
     });
 
-    it("cambia el estado a CONFIRMED", async () => {
-      createFakeLodgingDb(baseTables());
-      const res = await patchRoom(ROOM_MAT, { status: "CONFIRMED" });
-      assert.equal(res.statusCode, 200);
-      assert.equal(res.json().data.room.status, "CONFIRMED");
-      assert.equal(res.json().data.room.roomNumber, "101");
-    });
-
-    it("400: body vacío, número de más de 10, estado inválido", async () => {
+    it("400: body vacío, número de más de 10 o solo `status` (el estado ya no existe)", async () => {
       const fake = createFakeLodgingDb(baseTables());
-      for (const body of [{}, { roomNumber: "12345678901" }, { status: "BOOKED" }]) {
+      for (const body of [{}, { roomNumber: "12345678901" }, { status: "CONFIRMED" }]) {
         const res = await patchRoom(ROOM_MAT, body);
         assert.equal(res.statusCode, 400, JSON.stringify(body));
       }
+      const missing = await patchRoom(ROOM_MAT, { status: "CONFIRMED" });
+      assert.deepEqual(missing.json().issues, [
+        { path: ["roomNumber"], message: "El número de cuarto debe ser texto" },
+      ]);
       assert.equal(fake.transaction.mock.callCount(), 0);
     });
 
     it("habitación de otro tour o de otra agencia → 404", async () => {
       createFakeLodgingDb(baseTables());
-      assert.equal((await patchRoom(ROOM_OTHER_TOUR, { status: "CONFIRMED" })).statusCode, 404);
+      assert.equal((await patchRoom(ROOM_OTHER_TOUR, { roomNumber: "300" })).statusCode, 404);
       assert.equal(
-        (await patchRoom(ROOM_MAT, { status: "CONFIRMED" }, AGENCY_A, OTHER_TOUR_ID)).statusCode,
+        (await patchRoom(ROOM_MAT, { roomNumber: "300" }, AGENCY_A, OTHER_TOUR_ID)).statusCode,
         404,
       );
-      assert.equal((await patchRoom(ROOM_MAT, { status: "CONFIRMED" }, AGENCY_B)).statusCode, 404);
+      assert.equal((await patchRoom(ROOM_MAT, { roomNumber: "300" }, AGENCY_B)).statusCode, 404);
     });
   });
 
@@ -1726,7 +1720,7 @@ describe("Hospedaje del tour: /api/lodging", () => {
       const fake = createFakeLodgingDb(tables);
       const responses = [
         await postRooms({ hotelName: "Hotel", rooms: [beds(1, 1)] }),
-        await patchRoom(ROOM_MAT, { roomNumber: "300", status: "CONFIRMED" }),
+        await patchRoom(ROOM_MAT, { roomNumber: "300" }),
         await assign(ROOM_DOUBLE, [{ slotIndex: 1, bookingPassengerId: P_SOLO }]),
         await assign(ROOM_DOUBLE, [{ slotIndex: 2, isStaff: true }]),
         await unassign(ROOM_MAT, 1),

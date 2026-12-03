@@ -11,11 +11,7 @@ import {
   tours,
   travelers,
 } from "../../db/schema.js";
-import {
-  LODGING_ROOM_STATUS,
-  type LodgingDeletionAction,
-  type LodgingRoomStatus,
-} from "../../shared/constants/domain.constants.js";
+import type { LodgingDeletionAction } from "../../shared/constants/domain.constants.js";
 import {
   BusinessRuleError,
   ConflictError,
@@ -66,7 +62,6 @@ export interface LodgingRoom {
   capacity: number;
   position: number;
   roomNumber: string | null;
-  status: LodgingRoomStatus;
   slots: LodgingSlot[];
 }
 
@@ -102,7 +97,6 @@ const ROOM_COLUMNS = {
   capacity: tourHotelRooms.capacity,
   position: tourHotelRooms.position,
   roomNumber: tourHotelRooms.roomNumber,
-  status: tourHotelRooms.status,
 } as const;
 
 /** Columnas del hotel (lista blanca). */
@@ -159,7 +153,7 @@ export type PlannedRoom = RoomBeds & {
 
 /**
  * Habitaciones a crear, en el orden del body: capacidad derivada de las camas, nunca del cliente;
- * posición continuando desde `startPosition`. Nacen sin número y CONSULTED.
+ * posición continuando desde `startPosition`. Nacen sin número.
  */
 export function planRoomBatch(
   rooms: CreateLodgingRoomsBody["rooms"],
@@ -190,7 +184,6 @@ function toRoomView(room: RoomRow, slots: readonly SlotRow[]): LodgingRoom {
     capacity: room.capacity,
     position: room.position,
     roomNumber: room.roomNumber,
-    status: room.status,
     slots: slots
       .filter((slot) => slot.roomId === room.id)
       .sort((a, b) => a.slotIndex - b.slotIndex)
@@ -494,8 +487,8 @@ export class LodgingService {
 
   /**
    * Crea en lote las habitaciones de un hotel del tour. Si ya existe un hotel con el mismo nombre
-   * (sin mayúsculas ni espacios a los lados) se le agregan; si no, se crea. Nacen sin número,
-   * CONSULTED y con `position` continuando desde la mayor del hotel. Tour bloqueado (FOR UPDATE).
+   * (sin mayúsculas ni espacios a los lados) se le agregan; si no, se crea. Nacen sin número
+   * y con `position` continuando desde la mayor del hotel. Tour bloqueado (FOR UPDATE).
    */
   static async createRooms(
     tourId: string,
@@ -572,7 +565,6 @@ export class LodgingService {
             tourId,
             hotelId,
             roomNumber: null,
-            status: LODGING_ROOM_STATUS.CONSULTED,
             updatedAt: now,
           })),
         )
@@ -705,8 +697,8 @@ export class LodgingService {
   }
 
   /**
-   * Cambia el número de cuarto (null = quitarlo) o el estado de una habitación. Número repetido en
-   * el mismo hotel → 409 (la ruta también traduce el 23505 del índice único).
+   * Cambia el número de cuarto de una habitación (null = quitarlo). Número repetido en el mismo
+   * hotel → 409 (la ruta también traduce el 23505 del índice único).
    */
   static async updateRoom(
     tourId: string,
@@ -718,9 +710,7 @@ export class LodgingService {
       await lockLodgingTour(tx, tourId, agencyId);
       const room = await findTourRoom(tx, tourId, roomId, agencyId);
 
-      const changes: { roomNumber?: string | null; status?: LodgingRoomStatus } = {};
-      if (body.roomNumber !== undefined) changes.roomNumber = body.roomNumber;
-      if (body.status !== undefined) changes.status = body.status;
+      const changes = { roomNumber: body.roomNumber };
 
       if (changes.roomNumber) {
         const [duplicate] = await tx

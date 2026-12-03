@@ -102,15 +102,6 @@ export const NOTIFICATION_TYPE = {
   BOOKING_COMPLETED: "BOOKING_COMPLETED",
 } as const satisfies Record<NotificationType, NotificationType>;
 
-// Estado de una habitación con el hotel (regla 27). Enum de BD `lodging_room_status`. Espejo en el
-// front. Toda habitación nace CONSULTED; el operador la marca CONFIRMED.
-export const LODGING_ROOM_STATUSES = ["CONSULTED", "CONFIRMED"] as const;
-export type LodgingRoomStatus = (typeof LODGING_ROOM_STATUSES)[number];
-export const LODGING_ROOM_STATUS = {
-  CONSULTED: "CONSULTED",
-  CONFIRMED: "CONFIRMED",
-} as const satisfies Record<LodgingRoomStatus, LodgingRoomStatus>;
-
 // Acción registrada en `lodging_deletion_logs` (bitácora de borrados físicos del hospedaje, OBS-047).
 export const LODGING_DELETION_ACTIONS = ["DELETE_HOTEL", "DELETE_ROOM", "DELETE_BED"] as const;
 export type LodgingDeletionAction = (typeof LODGING_DELETION_ACTIONS)[number];

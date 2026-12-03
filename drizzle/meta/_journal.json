@@ -400,6 +400,13 @@
       "when": 1796228961530,
       "tag": "0056_strong_lady_ursula",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796267716232,
+      "tag": "0057_happy_galactus",
+      "breakpoints": true
     }
   ]
 }

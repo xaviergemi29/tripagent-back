@@ -1,5 +1,4 @@
 import z from "zod";
-import { LODGING_ROOM_STATUSES } from "../../shared/constants/domain.constants.js";
 import {
   phoneCountrySchema,
   phoneSchema,
@@ -151,14 +150,11 @@ const roomNumberSchema = z
   .nullable()
   .transform((value) => (value ? value : null));
 
-export const updateLodgingRoomBodySchema = z
-  .object({
-    roomNumber: roomNumberSchema.optional(),
-    status: z.enum(LODGING_ROOM_STATUSES, "Estado de habitación inválido").optional(),
-  })
-  .refine((body) => body.roomNumber !== undefined || body.status !== undefined, {
-    message: "Indica el número de cuarto o el estado de la habitación",
-  });
+/** Número de cuarto de la habitación (obligatorio; `null` o "" lo quitan). */
+export const updateLodgingRoomBodySchema = z.object(
+  { roomNumber: roomNumberSchema },
+  "Indica el número de cuarto de la habitación",
+);
 
 const slotIndexSchema = z
   .number("La cama debe ser un número")
