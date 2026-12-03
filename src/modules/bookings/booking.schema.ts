@@ -245,6 +245,14 @@ export const transferPassengerBodySchema = z
     isMinor: z.boolean().default(false),
     // Solo acompañantes: toma el punto de abordaje del titular en lugar de conservar el del lugar.
     inheritTitularBoardingPoint: z.boolean().default(false),
+    // Punto de abordaje del tour para el lugar (titular o acompañante que no hereda). Opcional:
+    // ausente → se conserva el del lugar. Se valida contra `tour.boardingPoints` y se guarda su id.
+    boardingPointId: z
+      .string()
+      .trim()
+      .max(255)
+      .optional()
+      .transform((value) => (value ? value : undefined)),
     // Acordeón opcional "Contacto de emergencia" (sin notas médicas desde el 2026-11-22).
     emergencyContactName: emptyToUndefined,
     emergencyContactPhone: optionalPhoneSchema,
@@ -256,6 +264,13 @@ export const transferPassengerBodySchema = z
         code: "custom",
         path: ["isMinor"],
         message: "El titular debe ser un adulto (es el responsable financiero)",
+      });
+    }
+    if (data.boardingPointId && data.inheritTitularBoardingPoint) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["boardingPointId"],
+        message: "Elige un punto de abordaje o hereda el del titular, no ambos",
       });
     }
     refinePhoneCountry(ctx, data.whatsapp, data.whatsappCountry, "whatsapp");

@@ -64,8 +64,11 @@ interface FakeOptions {
     fullName?: string | null;
     email?: string | null;
     whatsappCountry?: string | null;
+    birthDate?: string | null;
   };
   alreadyInTour?: unknown;
+  // Tour de la reserva (columnas que lee la transferencia); sin él, la reserva no trae `tour`.
+  tour?: { boardingPoints: { id: string; location: string; time: string }[] };
 }
 
 function fakeTransaction(opts: FakeOptions) {
@@ -104,7 +107,8 @@ function fakeTransaction(opts: FakeOptions) {
           calls.push("read-booking");
           // La primera lectura filtra por agencia; la relectura final solo por id.
           try {
-            return rowMatches(where, booking) ? booking : undefined;
+            const row = opts.tour ? { ...booking, tour: opts.tour } : booking;
+            return rowMatches(where, row) ? row : undefined;
           } catch {
             return booking;
           }
@@ -359,6 +363,110 @@ describe("PATCH /api/bookings/:bookingId/transfer", () => {
     assert.equal(calls[0], "lock");
     assert.ok(calls.indexOf("lock") < calls.indexOf("read-booking"));
     assert.ok(updates.length > 0);
+  });
+
+  describe("punto de abordaje elegido (boardingPointId)", () => {
+    const tour = {
+      // Fechas futuras: el tour no está en Modo Auditoría.
+      departureDateTime: "2099-01-10",
+      returnDate: "2099-01-12",
+      cancelledAt: null,
+      boardingPoints: [
+        { id: "bp-xal", location: "Xalapa", time: "06:00" },
+        { id: "bp-coa", location: "Coatepec", time: "06:30" },
+      ],
+    };
+    const companionPayload = {
+      passengerId: COMPANION_ID,
+      role: "COMPANION",
+      fullName: "Adulto Nuevo",
+      whatsapp: "+522287777777",
+      isMinor: false,
+    };
+
+    it("acompañante que no hereda: guarda el id del punto elegido", async () => {
+      const { updates } = fakeTransaction({ slot: companionSlot, tour });
+      const res = await transfer({ ...companionPayload, boardingPointId: "bp-xal" });
+      assert.equal(res.statusCode, 200);
+      const slotUpdate = updates.find((u) => u.table === "booking_passengers")!.set;
+      assert.equal(slotUpdate.boardingPoint, "bp-xal");
+    });
+
+    it("titular: guarda el punto elegido sin tocar a los acompañantes", async () => {
+      const { updates } = fakeTransaction({ slot: titularSlot, tour });
+      const res = await transfer({ ...titularPayload, boardingPointId: "bp-coa" });
+      assert.equal(res.statusCode, 200);
+      const slotUpdates = updates.filter((u) => u.table === "booking_passengers");
+      assert.equal(slotUpdates.length, 1); // sin cascada a otros lugares
+      assert.equal(slotUpdates[0]!.set.boardingPoint, "bp-coa");
+    });
+
+    it("punto que no existe en el tour → 400 sin escribir", async () => {
+      const { updates, inserts } = fakeTransaction({ slot: companionSlot, tour });
+      const res = await transfer({ ...companionPayload, boardingPointId: "bp-ajeno" });
+      assert.equal(res.statusCode, 400);
+      assert.match(res.json().error, /no existe en este tour/);
+      assert.deepEqual(updates, []);
+      assert.deepEqual(inserts, []);
+    });
+
+    it("tour sin puntos configurados → 400 si se envía un punto", async () => {
+      fakeTransaction({ slot: companionSlot, tour: { ...tour, boardingPoints: [] } });
+      const res = await transfer({ ...companionPayload, boardingPointId: "bp-xal" });
+      assert.equal(res.statusCode, 400);
+    });
+
+    it("boardingPointId junto con inheritTitularBoardingPoint → 400 de validación", async () => {
+      const { updates } = fakeTransaction({ slot: companionSlot, tour });
+      const res = await transfer({
+        ...companionPayload,
+        boardingPointId: "bp-xal",
+        inheritTitularBoardingPoint: true,
+      });
+      assert.equal(res.statusCode, 400);
+      assert.equal(res.json().issues[0].path[0], "boardingPointId");
+      assert.deepEqual(updates, []);
+    });
+
+    it("sin boardingPointId conserva el punto del lugar", async () => {
+      const { updates } = fakeTransaction({ slot: companionSlot, tour });
+      assert.equal((await transfer({ ...companionPayload, boardingPointId: "" })).statusCode, 200);
+      const slotUpdate = updates.find((u) => u.table === "booking_passengers")!.set;
+      assert.equal(slotUpdate.boardingPoint, "Coatepec (06:30)");
+    });
+  });
+
+  it("titular: un viajero existente con fecha de menor guardada → 400 MINOR_HOLDER_ERROR", async () => {
+    const { updates } = fakeTransaction({
+      slot: titularSlot,
+      existingTraveler: { id: "otro-viajero", birthDate: "2015-05-05" },
+    });
+    const res = await transfer(titularPayload); // isMinor: false, pero la fecha guardada manda
+    assert.equal(res.statusCode, 400);
+    assert.match(res.json().error, /mayor de edad/);
+    assert.deepEqual(updates, []);
+  });
+
+  it("titular: un viajero existente adulto se acepta; un acompañante menor también", async () => {
+    fakeTransaction({
+      slot: titularSlot,
+      existingTraveler: { id: "otro-viajero", birthDate: "1990-01-01" },
+    });
+    assert.equal((await transfer(titularPayload)).statusCode, 200);
+
+    mock.restoreAll();
+    fakeTransaction({
+      slot: companionSlot,
+      existingTraveler: { id: "otro-viajero", birthDate: "2015-05-05" },
+    });
+    const res = await transfer({
+      passengerId: COMPANION_ID,
+      role: "COMPANION",
+      fullName: "Menor Registrado",
+      whatsapp: "+522286666666",
+      isMinor: true,
+    });
+    assert.equal(res.statusCode, 200);
   });
 
   it("una reserva de otra agencia → 404", async () => {

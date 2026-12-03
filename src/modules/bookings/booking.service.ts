@@ -44,6 +44,7 @@ import { BookingLedgerService } from "./booking-ledger.service.js";
 import { LodgingService } from "../lodging/lodging.service.js";
 import { fillEmptyTravelerFields } from "../../shared/utils/traveler-merge.util.js";
 import { isSamePhone } from "../../shared/utils/phone.util.js";
+import { findBoardingPoint } from "../../shared/utils/boarding-point.util.js";
 import type { CountryCode } from "libphonenumber-js";
 import {
   CONFLICT_CODE,
@@ -974,7 +975,14 @@ export class BookingService {
           isNull(bookings.deletedAt),
         ),
         with: {
-          tour: { columns: { departureDateTime: true, returnDate: true, cancelledAt: true } },
+          tour: {
+            columns: {
+              departureDateTime: true,
+              returnDate: true,
+              cancelledAt: true,
+              boardingPoints: true,
+            },
+          },
         },
       });
       if (!booking) throw new NotFoundError("Reserva no encontrada");
@@ -1003,6 +1011,19 @@ export class BookingService {
         );
       }
 
+      // Punto de abordaje elegido (opcional): debe existir en el tour; se guarda su id, como la
+      // inscripción directa. Se valida antes de escribir nada.
+      let chosenBoardingPoint: string | null = null;
+      if (data.boardingPointId) {
+        const point = findBoardingPoint(data.boardingPointId, booking.tour?.boardingPoints ?? []);
+        if (!point) {
+          throw new BusinessRuleError(
+            `El punto de abordaje "${data.boardingPointId}" no existe en este tour`,
+          );
+        }
+        chosenBoardingPoint = point.id;
+      }
+
       const now = new Date().toISOString();
       const whatsapp = data.whatsapp ?? null;
       const email = data.isMinor ? null : (data.email ?? null);
@@ -1017,6 +1038,15 @@ export class BookingService {
             ),
           })
         : undefined;
+
+      // Titular siempre adulto (regla 3): la fecha de nacimiento guardada manda sobre `isMinor`.
+      if (
+        isTitular &&
+        existingTraveler?.birthDate &&
+        !hasReachedAge(existingTraveler.birthDate, ADULT_AGE)
+      ) {
+        throw new BusinessRuleError(MINOR_HOLDER_ERROR);
+      }
 
       let targetTravelerId: string;
       if (existingTraveler) {
@@ -1090,9 +1120,10 @@ export class BookingService {
         }
       }
 
-      // 3. Punto de abordaje: el acompañante puede heredar el del titular.
-      let boardingPoint = slot.boardingPoint;
-      if (!isTitular && data.inheritTitularBoardingPoint) {
+      // 3. Punto de abordaje: el elegido; si no, el acompañante puede heredar el del titular; si no,
+      //    se conserva el del lugar. Cambiar el del titular no toca a sus acompañantes.
+      let boardingPoint = chosenBoardingPoint ?? slot.boardingPoint;
+      if (!chosenBoardingPoint && !isTitular && data.inheritTitularBoardingPoint) {
         const titularSlot = await tx.query.bookingPassengers.findFirst({
           where: and(
             eq(bookingPassengers.bookingId, bookingId),
