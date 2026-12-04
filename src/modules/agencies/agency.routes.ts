@@ -11,14 +11,13 @@ import {
 } from "./agency.schema.js";
 import { Agency } from "./agency.service.js";
 import { AgencyBankAccountService } from "./agency-bank-account.service.js";
-import { AgencyBrandingService } from "./agency-branding.service.js";
+import { AgencyBrandingService, logoFilePrefix } from "./agency-branding.service.js";
 import { AgencySubscriptionService } from "./agency-subscription.service.js";
 import {
-  ensureUploadDirs,
   hasFileSignature,
-  removeAbsoluteFile,
-  toPublicUploadPath,
-  writeUpload,
+  readUpload,
+  removeStoredUpload,
+  storeUpload,
   type FileKind,
 } from "../../shared/storage/uploads.js";
 import { BusinessRuleError } from "../../shared/errors/domain-errors.js";
@@ -39,7 +38,6 @@ const LOGO_INVALID = "El logotipo debe ser una imagen PNG o JPG";
  */
 export async function agencyRoute(app: FastifyInstance) {
   const server = app.withTypeProvider<ZodTypeProvider>();
-  ensureUploadDirs();
 
   server.get("/", { onRequest: [app.authenticate] }, async (request, reply) => {
     const agency = await Agency.findAgencyById(request.user.agencyId);
@@ -228,13 +226,13 @@ export async function agencyRoute(app: FastifyInstance) {
   );
 
   /**
-   * Logotipo (multipart, campo `file`). Se valida el mimetype declarado Y la firma real del archivo
-   * (PNG/JPEG); se escribe el archivo, se actualiza la base y después se borra el anterior. Si algo
-   * falla, el archivo nuevo no queda huérfano.
+   * Logotipo (multipart, campo `file`, a Cloudflare R2). Se valida el mimetype declarado, el tamaño
+   * Y la firma real del archivo (PNG/JPEG) ANTES de subirlo; se sube, se actualiza la base y después
+   * se borra el anterior. Si la base no se actualiza, el objeto nuevo se borra (no queda huérfano).
    */
   server.post("/logo", { onRequest: [app.authenticate] }, async (request, reply) => {
     const { agencyId } = request.user;
-    let savedPath: string | null = null;
+    let uploadedKey: string | null = null;
     try {
       const file = await request.file({ limits: { fileSize: LOGO_MAX_BYTES } });
       if (!file) return reply.status(400).send({ error: "No se adjuntó ningún archivo" });
@@ -245,22 +243,25 @@ export async function agencyRoute(app: FastifyInstance) {
         return reply.status(400).send({ error: LOGO_INVALID });
       }
 
-      const fileName = `agency-${agencyId}-${Date.now()}.${kind}`;
-      savedPath = await writeUpload("logos", fileName, file.file);
-
-      // Con el archivo ya en disco, el rechazo se lanza (no `reply.send`): así el `finally` lo borra
-      // ANTES de que salga la respuesta. Con `send` el 400 se enviaba primero y el archivo seguía en
-      // disco unos instantes (pruebas intermitentes que cuentan archivos).
+      const content = await readUpload(file.file);
       if (file.file.truncated) throw new BusinessRuleError(LOGO_TOO_LARGE);
-      if (!(await hasFileSignature(savedPath, kind))) throw new BusinessRuleError(LOGO_INVALID);
+      if (!hasFileSignature(content, kind)) throw new BusinessRuleError(LOGO_INVALID);
+
+      const { key, publicUrl } = await storeUpload(
+        "logos",
+        `${logoFilePrefix(agencyId)}${Date.now()}.${kind}`,
+        content,
+        kind,
+      );
+      uploadedKey = key;
 
       const { previousLogoPath } = await AgencyBrandingService.setLogoPath(
         agencyId,
-        toPublicUploadPath("logos", fileName),
+        publicUrl,
         request.user.id,
       );
-      savedPath = null; // La base ya apunta al archivo nuevo: no se borra.
-      await AgencyBrandingService.removeLogoFile(previousLogoPath);
+      uploadedKey = null; // La base ya apunta al objeto nuevo: no se borra.
+      await AgencyBrandingService.removeLogoFile(agencyId, previousLogoPath);
 
       const branding = await AgencyBrandingService.getBranding(agencyId);
       return reply.status(200).send({ data: branding });
@@ -270,7 +271,7 @@ export async function agencyRoute(app: FastifyInstance) {
       }
       throw error;
     } finally {
-      await removeAbsoluteFile(savedPath);
+      await removeStoredUpload(uploadedKey);
     }
   });
 
@@ -281,7 +282,7 @@ export async function agencyRoute(app: FastifyInstance) {
       null,
       request.user.id,
     );
-    await AgencyBrandingService.removeLogoFile(previousLogoPath);
+    await AgencyBrandingService.removeLogoFile(agencyId, previousLogoPath);
     const branding = await AgencyBrandingService.getBranding(agencyId);
     return reply.status(200).send({ data: branding });
   });

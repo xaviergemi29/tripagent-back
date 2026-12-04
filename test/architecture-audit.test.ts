@@ -1,20 +1,20 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { SQL } from "drizzle-orm";
 import { db } from "../src/db/index.js";
 import { TourService } from "../src/modules/tours/tours.service.js";
 import { AgencyBrandingService } from "../src/modules/agencies/agency-branding.service.js";
 import { updateTourBodySchema } from "../src/modules/tours/tours.schema.js";
-import { UPLOAD_DIRS, hasFileSignature, removeUpload } from "../src/shared/storage/uploads.js";
+import { ConflictError } from "../src/shared/errors/domain-errors.js";
+import { hasFileSignature, removeUpload } from "../src/shared/storage/uploads.js";
 import {
   AGENCY_A,
   AGENCY_B,
   USER_A,
+  R2_TEST_PUBLIC_BASE_URL,
   chain,
   createTestApp,
+  mockObjectStorage,
   rowMatches,
   sessionCookie,
   type TestApp,
@@ -44,11 +44,6 @@ function multipart(fileName: string, contentType: string, content: Buffer) {
   return { payload, headers: { "content-type": `multipart/form-data; boundary=${boundary}` } };
 }
 
-const brochureFiles = (tourId: string) =>
-  fs.existsSync(UPLOAD_DIRS.brochures)
-    ? fs.readdirSync(UPLOAD_DIRS.brochures).filter((f) => f.startsWith(`tour-${tourId}-`))
-    : [];
-
 const mockTransaction = (tx: Record<string, unknown>) =>
   mock.method(db, "transaction", (async (fn: (t: unknown) => unknown) => fn(tx)) as never);
 
@@ -58,9 +53,6 @@ describe("Auditoría 2026-11-15", () => {
     app = await createTestApp();
   });
   after(async () => {
-    for (const tourId of [TOUR_A, TOUR_B]) {
-      for (const f of brochureFiles(tourId)) fs.unlinkSync(path.join(UPLOAD_DIRS.brochures, f));
-    }
     await app.close();
   });
   afterEach(() => mock.restoreAll());
@@ -77,23 +69,31 @@ describe("Auditoría 2026-11-15", () => {
     });
 
     it("removeUpload con prefijo no borra el folleto de otro tour", async () => {
-      fs.mkdirSync(UPLOAD_DIRS.brochures, { recursive: true });
-      const foreign = `tour-${TOUR_B}-111.pdf`;
-      fs.writeFileSync(path.join(UPLOAD_DIRS.brochures, foreign), PDF_BYTES);
+      const storage = mockObjectStorage();
+      const foreign = `${R2_TEST_PUBLIC_BASE_URL}/brochures/tour-${TOUR_B}-111.pdf`;
 
-      await removeUpload("brochures", `/uploads/brochures/${foreign}`, `tour-${TOUR_A}-`);
-      assert.ok(fs.existsSync(path.join(UPLOAD_DIRS.brochures, foreign)), "sigue en disco");
+      await removeUpload("brochures", foreign, `tour-${TOUR_A}-`);
+      // Otra carpeta, traversal, otro dominio o ruta local anterior: se ignoran.
+      await removeUpload("brochures", `${R2_TEST_PUBLIC_BASE_URL}/logos/agency-x.png`, "agency-");
+      await removeUpload(
+        "brochures",
+        `${R2_TEST_PUBLIC_BASE_URL}/brochures/../logos/tour-${TOUR_A}-1.pdf`,
+        `tour-${TOUR_A}-`,
+      );
+      await removeUpload(
+        "brochures",
+        `https://otro.example.com/brochures/tour-${TOUR_A}-1.pdf`,
+        `tour-${TOUR_A}-`,
+      );
+      await removeUpload("brochures", `/uploads/brochures/tour-${TOUR_A}-1.pdf`, `tour-${TOUR_A}-`);
+      assert.deepEqual(storage.deletes, []);
 
-      // Rutas fuera de la carpeta o con traversal se ignoran.
-      await removeUpload("brochures", "/uploads/logos/agency-x.png");
-      await removeUpload("brochures", `/uploads/brochures/../logos/${foreign}`, `tour-${TOUR_A}-`);
-      assert.ok(fs.existsSync(path.join(UPLOAD_DIRS.brochures, foreign)));
-
-      await removeUpload("brochures", `/uploads/brochures/${foreign}`, `tour-${TOUR_B}-`);
-      assert.equal(fs.existsSync(path.join(UPLOAD_DIRS.brochures, foreign)), false);
+      await removeUpload("brochures", foreign, `tour-${TOUR_B}-`);
+      assert.deepEqual(storage.deletes, [`brochures/tour-${TOUR_B}-111.pdf`]);
     });
 
-    it("subir a un tour ajeno → 404 sin escribir ningún archivo", async () => {
+    it("subir a un tour ajeno → 404 sin subir nada a R2", async () => {
+      const storage = mockObjectStorage();
       const exists = mock.method(TourService, "existsForAgency", async () => false);
       const update = mock.method(TourService, "updateBrochureUrl", async () => {
         throw new Error("no debía llegar aquí");
@@ -109,15 +109,15 @@ describe("Auditoría 2026-11-15", () => {
       assert.equal(res.statusCode, 404);
       assert.deepEqual(exists.mock.calls[0]?.arguments, [TOUR_B, AGENCY_A]);
       assert.equal(update.mock.callCount(), 0);
-      assert.equal(brochureFiles(TOUR_B).length, 0);
+      assert.equal(storage.puts.length, 0);
     });
 
-    it("un archivo que no es PDF (aunque declare application/pdf) → 400 y no queda en disco", async () => {
+    it("un archivo que no es PDF (aunque declare application/pdf) → 400 y no se sube", async () => {
+      const storage = mockObjectStorage();
       mock.method(TourService, "existsForAgency", async () => true);
       const update = mock.method(TourService, "updateBrochureUrl", async () => {
         throw new Error("no debía llegar aquí");
       });
-      const before = brochureFiles(TOUR_A).length;
 
       const res = await app.inject({
         method: "POST",
@@ -128,20 +128,36 @@ describe("Auditoría 2026-11-15", () => {
 
       assert.equal(res.statusCode, 400);
       assert.equal(update.mock.callCount(), 0);
-      assert.equal(brochureFiles(TOUR_A).length, before);
+      assert.equal(storage.puts.length, 0);
     });
 
-    it("PDF válido → 200, guarda la ruta nueva y borra el folleto anterior del mismo tour", async () => {
-      fs.mkdirSync(UPLOAD_DIRS.brochures, { recursive: true });
-      const previous = `tour-${TOUR_A}-100.pdf`;
-      fs.writeFileSync(path.join(UPLOAD_DIRS.brochures, previous), PDF_BYTES);
+    it("un PDF de más de 5 MB → 400 y no se sube", async () => {
+      const storage = mockObjectStorage();
+      mock.method(TourService, "existsForAgency", async () => true);
+      const big = Buffer.concat([PDF_BYTES, Buffer.alloc(5 * 1024 * 1024)]);
+
+      const res = await app.inject({
+        method: "POST",
+        url: `/api/tours/${TOUR_A}/brochure`,
+        cookies: cookiesA(),
+        ...multipart("folleto.pdf", "application/pdf", big),
+      });
+
+      assert.equal(res.statusCode, 400);
+      assert.match(res.json().error, /5 MB/);
+      assert.equal(storage.puts.length, 0);
+    });
+
+    it("PDF válido → 200, guarda la URL de R2 y borra el folleto anterior del mismo tour", async () => {
+      const storage = mockObjectStorage();
+      const previous = `${R2_TEST_PUBLIC_BASE_URL}/brochures/tour-${TOUR_A}-100.pdf`;
       mock.method(TourService, "existsForAgency", async () => true);
       const update = mock.method(
         TourService,
         "updateBrochureUrl",
         async (id: string, url: string) => ({
           tour: { id, brochureUrl: url },
-          previousBrochureUrl: `/uploads/brochures/${previous}`,
+          previousBrochureUrl: previous,
         }),
       );
 
@@ -154,53 +170,83 @@ describe("Auditoría 2026-11-15", () => {
 
       assert.equal(res.statusCode, 200);
       const savedUrl = String(update.mock.calls[0]?.arguments[1]);
-      assert.match(savedUrl, new RegExp(`^/uploads/brochures/tour-${TOUR_A}-\\d+\\.pdf$`));
-      assert.ok(fs.existsSync(path.join(UPLOAD_DIRS.brochures, path.basename(savedUrl))));
-      assert.equal(fs.existsSync(path.join(UPLOAD_DIRS.brochures, previous)), false);
+      // R2_PUBLIC_BASE_URL con "/" final se normaliza: sin doble diagonal.
+      assert.match(
+        savedUrl,
+        new RegExp(`^${R2_TEST_PUBLIC_BASE_URL}/brochures/tour-${TOUR_A}-\\d+\\.pdf$`),
+      );
+      assert.equal(storage.puts.length, 1);
+      assert.equal(`${R2_TEST_PUBLIC_BASE_URL}/${storage.puts[0]?.key}`, savedUrl);
+      assert.equal(storage.puts[0]?.contentType, "application/pdf");
+      assert.deepEqual(storage.puts[0]?.body, PDF_BYTES);
+      assert.deepEqual(storage.deletes, [`brochures/tour-${TOUR_A}-100.pdf`]);
+    });
+
+    it("si la base no se actualiza (Modo Auditoría), el objeto subido se borra de R2", async () => {
+      const storage = mockObjectStorage();
+      mock.method(TourService, "existsForAgency", async () => true);
+      mock.method(TourService, "updateBrochureUrl", async () => {
+        throw new ConflictError("Este tour está en modo de solo consulta y no admite cambios");
+      });
+
+      const res = await app.inject({
+        method: "POST",
+        url: `/api/tours/${TOUR_A}/brochure`,
+        cookies: cookiesA(),
+        ...multipart("folleto.pdf", "application/pdf", PDF_BYTES),
+      });
+
+      assert.equal(res.statusCode, 409);
+      assert.equal(storage.puts.length, 1);
+      assert.deepEqual(storage.deletes, [storage.puts[0]?.key]);
+    });
+
+    it("si R2 falla al subir → 500 genérico sin tocar la base", async () => {
+      mockObjectStorage({ failPut: true });
+      mock.method(TourService, "existsForAgency", async () => true);
+      const update = mock.method(TourService, "updateBrochureUrl", async () => {
+        throw new Error("no debía llegar aquí");
+      });
+
+      const res = await app.inject({
+        method: "POST",
+        url: `/api/tours/${TOUR_A}/brochure`,
+        cookies: cookiesA(),
+        ...multipart("folleto.pdf", "application/pdf", PDF_BYTES),
+      });
+
+      assert.equal(res.statusCode, 500);
+      assert.equal(res.json().error, "Error interno del servidor");
+      assert.equal(update.mock.callCount(), 0);
     });
   });
 
   describe("Firma real de los archivos (magic bytes)", () => {
-    it("hasFileSignature distingue PDF, PNG y JPEG de un contenido falso", async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tripagent-sig-"));
-      const write = (name: string, bytes: Buffer) => {
-        const p = path.join(dir, name);
-        fs.writeFileSync(p, bytes);
-        return p;
-      };
-      try {
-        assert.equal(await hasFileSignature(write("a.pdf", PDF_BYTES), "pdf"), true);
-        assert.equal(
-          await hasFileSignature(
-            write("b.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])),
-            "png",
-          ),
-          true,
-        );
-        assert.equal(
-          await hasFileSignature(write("c.jpg", Buffer.from([0xff, 0xd8, 0xff, 0xe0])), "jpg"),
-          true,
-        );
-        assert.equal(await hasFileSignature(write("d.png", Buffer.from("<svg/>")), "png"), false);
-        assert.equal(await hasFileSignature(write("e.pdf", Buffer.from("%PD")), "pdf"), false);
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
+    it("hasFileSignature distingue PDF, PNG y JPEG de un contenido falso", () => {
+      assert.equal(hasFileSignature(PDF_BYTES, "pdf"), true);
+      assert.equal(
+        hasFileSignature(Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), "png"),
+        true,
+      );
+      assert.equal(hasFileSignature(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), "jpg"), true);
+      assert.equal(hasFileSignature(Buffer.from("<svg/>"), "png"), false);
+      assert.equal(hasFileSignature(Buffer.from("%PD"), "pdf"), false);
     });
 
     it("POST /agencies/logo con image/png pero contenido que no es PNG → 400 sin tocar la base", async () => {
+      const storage = mockObjectStorage();
       const setPath = mock.method(AgencyBrandingService, "setLogoPath", async () => ({
         previousLogoPath: null,
       }));
       const res = await app.inject({
         method: "POST",
         url: "/api/agencies/logo",
-        // Agencia B: agency-branding.test.ts cuenta en paralelo los archivos `agency-A-*`.
         cookies: sessionCookie(app, AGENCY_B, USER_A),
         ...multipart("logo.png", "image/png", Buffer.from("<svg onload=alert(1)/>")),
       });
       assert.equal(res.statusCode, 400);
       assert.equal(setPath.mock.callCount(), 0);
+      assert.equal(storage.puts.length, 0);
     });
   });
 

@@ -10,12 +10,11 @@ import {
 } from "./tours.schema.js";
 import { brochureFilePrefix, TourService } from "./tours.service.js";
 import {
-  ensureUploadDirs,
   hasFileSignature,
-  removeAbsoluteFile,
+  readUpload,
+  removeStoredUpload,
   removeUpload,
-  toPublicUploadPath,
-  writeUpload,
+  storeUpload,
 } from "../../shared/storage/uploads.js";
 import { BusinessRuleError } from "../../shared/errors/domain-errors.js";
 import { StaffShareService } from "../staff-share/staff-share.service.js";
@@ -29,7 +28,6 @@ const BROCHURE_TOO_LARGE = "El folleto no debe pesar más de 5 MB";
  */
 export async function tourRoutes(app: FastifyInstance) {
   const server = app.withTypeProvider<ZodTypeProvider>();
-  ensureUploadDirs();
 
   server.get(
     "/",
@@ -162,11 +160,10 @@ export async function tourRoutes(app: FastifyInstance) {
   );
 
   /**
-   * Folleto PDF (multipart, un archivo, ≤ 5 MB por el límite global de multipart).
-   * Orden seguro (auditoría 2026-11-15): 1) el tour debe ser de la agencia ANTES de escribir nada
-   * (antes un tour ajeno dejaba un PDF huérfano); 2) el contenido debe empezar con `%PDF-` (el
-   * mimetype lo declara el cliente); 3) se actualiza la base y después se borra el folleto anterior;
-   * si algo falla, se borra el archivo nuevo.
+   * Folleto PDF (multipart, un archivo, ≤ 5 MB por el límite global de multipart, a Cloudflare R2).
+   * Orden seguro: 1) el tour debe ser de la agencia ANTES de subir nada; 2) tamaño y firma `%PDF-`
+   * se validan en memoria (el mimetype lo declara el cliente); 3) se sube, se actualiza la base y
+   * después se borra el folleto anterior; si la base no se actualiza, se borra el objeto nuevo.
    */
   server.post(
     "/:tourId/brochure",
@@ -174,7 +171,7 @@ export async function tourRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { agencyId, id: userId } = request.user;
       const { tourId } = request.params;
-      let savedPath: string | null = null;
+      let uploadedKey: string | null = null;
 
       try {
         if (!(await TourService.existsForAgency(tourId, agencyId))) {
@@ -189,23 +186,27 @@ export async function tourRoutes(app: FastifyInstance) {
           return reply.status(400).send({ error: "El archivo debe ser un PDF válido" });
         }
 
-        const fileName = `${brochureFilePrefix(tourId)}${Date.now()}.pdf`;
-        savedPath = await writeUpload("brochures", fileName, data.file);
-
-        // Con el archivo ya en disco, el rechazo se lanza (no `reply.send`): así el `finally` lo
-        // borra ANTES de que salga la respuesta.
+        const content = await readUpload(data.file);
         if (data.file.truncated) throw new BusinessRuleError(BROCHURE_TOO_LARGE);
-        if (!(await hasFileSignature(savedPath, "pdf"))) {
+        if (!hasFileSignature(content, "pdf")) {
           throw new BusinessRuleError("El archivo debe ser un PDF válido");
         }
 
+        const { key, publicUrl } = await storeUpload(
+          "brochures",
+          `${brochureFilePrefix(tourId)}${Date.now()}.pdf`,
+          content,
+          "pdf",
+        );
+        uploadedKey = key;
+
         const { tour, previousBrochureUrl } = await TourService.updateBrochureUrl(
           tourId,
-          toPublicUploadPath("brochures", fileName),
+          publicUrl,
           agencyId,
           userId,
         );
-        savedPath = null; // La base ya apunta al archivo nuevo: no se borra.
+        uploadedKey = null; // La base ya apunta al objeto nuevo: no se borra.
         await removeUpload("brochures", previousBrochureUrl, brochureFilePrefix(tourId));
 
         return reply.status(200).send({ data: tour });
@@ -215,8 +216,8 @@ export async function tourRoutes(app: FastifyInstance) {
         }
         throw error;
       } finally {
-        // Archivo rechazado o base sin actualizar: no se deja huérfano en disco.
-        await removeAbsoluteFile(savedPath);
+        // Objeto subido sin base actualizada (tour en Modo Auditoría, error de BD…): no queda huérfano.
+        await removeStoredUpload(uploadedKey);
       }
     },
   );

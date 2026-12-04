@@ -23,6 +23,7 @@ import multipart from "@fastify/multipart";
 import { tourBrochureRoutes } from "./modules/tours-public/tours-public.routes.js";
 import path from "node:path";
 import fastifyStatic from "@fastify/static";
+import { assertStorageConfigAtStartup } from "./shared/storage/uploads.js";
 import { vehicleRoutes } from "./modules/vehicles/vehicles.routes.js";
 import { vehicleTemplateRoutes } from "./modules/vehicle-templates/vehicle-templates.routes.js";
 import { tourSeatsRoutes } from "./modules/tour-seats/tour-seats.routes.js";
@@ -96,6 +97,8 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
     ((agencyId: string) => AgencySubscriptionService.isReadOnly(agencyId));
   // Falla cerrado: sin secretos fuertes (o sin CORS_ORIGINS en producción) la API no arranca.
   const { jwtSecret, cookieSecret } = resolveSecrets();
+  // Cloudflare R2 (folletos y logotipos): en producción la API no arranca sin su configuración.
+  assertStorageConfigAtStartup();
   const corsOrigin = resolveCorsOrigin();
   // Opcional; si se define corto, la API no arranca (mismo criterio que JWT_SECRET).
   resolveInternalProxySecret();
@@ -136,7 +139,9 @@ export const buildApp = async (options: BuildAppOptions = {}) => {
 
   await app.register(fastifyStatic, {
     root: path.join(process.cwd(), "public"),
-    prefix: "/public/", // La URL será: http://localhost:3001/public/uploads/brochures/archivo.pdf
+    // Solo lectura de archivos anteriores a Cloudflare R2 (`/uploads/...` en BD). Los nuevos se
+    // guardan en R2 con su URL absoluta (shared/storage/uploads.ts).
+    prefix: "/public/",
   });
 
   await app.register(multipart, {

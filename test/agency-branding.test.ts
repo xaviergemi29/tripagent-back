@@ -1,13 +1,17 @@
 import { after, afterEach, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { db } from "../src/db/index.js";
+import { AgencyBrandingService } from "../src/modules/agencies/agency-branding.service.js";
 import {
-  AgencyBrandingService,
-  LOGOS_DIR,
-} from "../src/modules/agencies/agency-branding.service.js";
-import { AGENCY_A, USER_A, createTestApp, sessionCookie, type TestApp } from "./helpers.js";
+  AGENCY_A,
+  AGENCY_B,
+  R2_TEST_PUBLIC_BASE_URL,
+  USER_A,
+  createTestApp,
+  mockObjectStorage,
+  sessionCookie,
+  type TestApp,
+} from "./helpers.js";
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -25,18 +29,12 @@ function multipart(fileName: string, contentType: string, content: Buffer) {
   return { payload, headers: { "content-type": `multipart/form-data; boundary=${boundary}` } };
 }
 
-const logoFiles = () =>
-  fs.existsSync(LOGOS_DIR)
-    ? fs.readdirSync(LOGOS_DIR).filter((f) => f.startsWith(`agency-${AGENCY_A}-`))
-    : [];
-
-describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
+describe("Identidad visual de la agencia (colores + logotipo en Cloudflare R2)", () => {
   let app: TestApp;
   before(async () => {
     app = await createTestApp();
   });
   after(async () => {
-    for (const f of logoFiles()) fs.unlinkSync(path.join(LOGOS_DIR, f));
     await app.close();
   });
   afterEach(() => mock.restoreAll());
@@ -106,12 +104,14 @@ describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
     assert.equal(update.mock.callCount(), 0);
   });
 
-  it("POST /logo guarda el PNG en public/uploads/logos y reemplaza la ruta en agencies.logoPath", async () => {
+  it("POST /logo sube el PNG a R2 y guarda su URL pública en agencies.logoPath", async () => {
+    const storage = mockObjectStorage();
+    const previous = `${R2_TEST_PUBLIC_BASE_URL}/logos/agency-${AGENCY_A}-1.png`;
     const setPath = mock.method(AgencyBrandingService, "setLogoPath", async () => ({
-      previousLogoPath: null,
+      previousLogoPath: previous,
     }));
     mock.method(AgencyBrandingService, "getBranding", async () => ({
-      logoPath: "/uploads/logos/x.png",
+      logoPath: "x",
       primaryColor: "#4f46e5",
       secondaryColor: "#4338ca",
       accentColor: null,
@@ -125,17 +125,79 @@ describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
     });
 
     assert.equal(res.statusCode, 200);
-    const [agencyId, savedPath] = setPath.mock.calls[0]?.arguments ?? [];
+    const [agencyId, savedUrl, userId] = setPath.mock.calls[0]?.arguments ?? [];
     assert.equal(agencyId, AGENCY_A);
-    assert.match(String(savedPath), new RegExp(`^/uploads/logos/agency-${AGENCY_A}-\\d+\\.png$`));
-    assert.ok(fs.existsSync(path.join(LOGOS_DIR, path.basename(String(savedPath)))));
+    assert.equal(userId, USER_A);
+    assert.match(
+      String(savedUrl),
+      new RegExp(`^${R2_TEST_PUBLIC_BASE_URL}/logos/agency-${AGENCY_A}-\\d+\\.png$`),
+    );
+    assert.equal(storage.puts.length, 1);
+    assert.equal(`${R2_TEST_PUBLIC_BASE_URL}/${storage.puts[0]?.key}`, savedUrl);
+    assert.equal(storage.puts[0]?.contentType, "image/png");
+    // El anterior se borra DESPUÉS de actualizar la base.
+    assert.deepEqual(storage.deletes, [`logos/agency-${AGENCY_A}-1.png`]);
   });
 
-  it("POST /logo rechaza SVG (jsPDF no lo puede insertar) sin tocar la base", async () => {
+  it("POST /logo JPEG → contenido image/jpeg y extensión .jpg", async () => {
+    const storage = mockObjectStorage();
+    mock.method(AgencyBrandingService, "setLogoPath", async () => ({ previousLogoPath: null }));
+    mock.method(AgencyBrandingService, "getBranding", async () => null as never);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/agencies/logo",
+      cookies: sessionCookie(app, AGENCY_A, USER_A),
+      ...multipart("logo.jpg", "image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2])),
+    });
+
+    assert.equal(res.statusCode, 200);
+    assert.match(String(storage.puts[0]?.key), new RegExp(`^logos/agency-${AGENCY_A}-\\d+\\.jpg$`));
+    assert.equal(storage.puts[0]?.contentType, "image/jpeg");
+    assert.deepEqual(storage.deletes, []);
+  });
+
+  it("POST /logo nunca borra el logotipo de otra agencia aunque la base lo apunte", async () => {
+    const storage = mockObjectStorage();
+    mock.method(AgencyBrandingService, "setLogoPath", async () => ({
+      previousLogoPath: `${R2_TEST_PUBLIC_BASE_URL}/logos/agency-${AGENCY_B}-1.png`,
+    }));
+    mock.method(AgencyBrandingService, "getBranding", async () => null as never);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/agencies/logo",
+      cookies: sessionCookie(app, AGENCY_A, USER_A),
+      ...multipart("logo.png", "image/png", PNG_BYTES),
+    });
+
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(storage.deletes, []);
+  });
+
+  it("POST /logo: si la base no se actualiza, el objeto subido se borra de R2", async () => {
+    const storage = mockObjectStorage();
+    mock.method(AgencyBrandingService, "setLogoPath", async () => {
+      throw new Error("falla de BD");
+    });
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/agencies/logo",
+      cookies: sessionCookie(app, AGENCY_A, USER_A),
+      ...multipart("logo.png", "image/png", PNG_BYTES),
+    });
+
+    assert.equal(res.statusCode, 500);
+    assert.equal(storage.puts.length, 1);
+    assert.deepEqual(storage.deletes, [storage.puts[0]?.key]);
+  });
+
+  it("POST /logo rechaza SVG (jsPDF no lo puede insertar) sin tocar la base ni R2", async () => {
+    const storage = mockObjectStorage();
     const setPath = mock.method(AgencyBrandingService, "setLogoPath", async () => ({
       previousLogoPath: null,
     }));
-    const before = logoFiles().length;
 
     const res = await app.inject({
       method: "POST",
@@ -146,34 +208,36 @@ describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
 
     assert.equal(res.statusCode, 400);
     assert.equal(setPath.mock.callCount(), 0);
-    assert.equal(logoFiles().length, before);
+    assert.equal(storage.puts.length, 0);
   });
 
-  it("POST /logo rechaza archivos de más de 2 MB y no deja el archivo en disco", async () => {
+  it("POST /logo rechaza archivos de más de 2 MB y no sube nada", async () => {
+    const storage = mockObjectStorage();
     const setPath = mock.method(AgencyBrandingService, "setLogoPath", async () => ({
       previousLogoPath: null,
     }));
-    const before = logoFiles().length;
 
     const res = await app.inject({
       method: "POST",
       url: "/api/agencies/logo",
       cookies: sessionCookie(app, AGENCY_A, USER_A),
-      ...multipart("logo.png", "image/png", Buffer.alloc(2 * 1024 * 1024 + 10)),
+      ...multipart(
+        "logo.png",
+        "image/png",
+        Buffer.concat([PNG_BYTES, Buffer.alloc(2 * 1024 * 1024 + 10)]),
+      ),
     });
 
     assert.equal(res.statusCode, 400);
     assert.match(res.json().error, /2 MB/);
     assert.equal(setPath.mock.callCount(), 0);
-    assert.equal(logoFiles().length, before);
+    assert.equal(storage.puts.length, 0);
   });
 
-  it("DELETE /logo quita la ruta y borra el archivo anterior", async () => {
-    fs.mkdirSync(LOGOS_DIR, { recursive: true });
-    const oldName = `agency-${AGENCY_A}-1.png`;
-    fs.writeFileSync(path.join(LOGOS_DIR, oldName), PNG_BYTES);
+  it("DELETE /logo quita la ruta y borra el objeto anterior de R2", async () => {
+    const storage = mockObjectStorage();
     const setPath = mock.method(AgencyBrandingService, "setLogoPath", async () => ({
-      previousLogoPath: `/uploads/logos/${oldName}`,
+      previousLogoPath: `${R2_TEST_PUBLIC_BASE_URL}/logos/agency-${AGENCY_A}-1.png`,
     }));
     mock.method(AgencyBrandingService, "getBranding", async () => null as never);
 
@@ -185,21 +249,33 @@ describe("Identidad visual de la agencia (colores + logotipo físico)", () => {
 
     assert.equal(res.statusCode, 200);
     assert.deepEqual(setPath.mock.calls[0]?.arguments, [AGENCY_A, null, USER_A]);
-    assert.equal(fs.existsSync(path.join(LOGOS_DIR, oldName)), false);
+    assert.deepEqual(storage.deletes, [`logos/agency-${AGENCY_A}-1.png`]);
   });
 
-  it("el logotipo se sirve en /public con CORS para que el front lo inserte en el PDF", async () => {
-    fs.mkdirSync(LOGOS_DIR, { recursive: true });
-    const name = `agency-${AGENCY_A}-cors.png`;
-    fs.writeFileSync(path.join(LOGOS_DIR, name), PNG_BYTES);
+  it("DELETE /logo con una ruta local anterior (/uploads/…) no llama a R2", async () => {
+    const storage = mockObjectStorage();
+    mock.method(AgencyBrandingService, "setLogoPath", async () => ({
+      previousLogoPath: `/uploads/logos/agency-${AGENCY_A}-1.png`,
+    }));
+    mock.method(AgencyBrandingService, "getBranding", async () => null as never);
 
     const res = await app.inject({
-      method: "GET",
-      url: `/public/uploads/logos/${name}`,
-      headers: { origin: "http://localhost:3000" },
+      method: "DELETE",
+      url: "/api/agencies/logo",
+      cookies: sessionCookie(app, AGENCY_A, USER_A),
     });
 
     assert.equal(res.statusCode, 200);
+    assert.deepEqual(storage.deletes, []);
+  });
+
+  it("las rutas locales anteriores (/public/uploads/…) siguen respondiendo con CORS", async () => {
+    const res = await app.inject({
+      method: "GET",
+      url: `/public/uploads/logos/agency-${AGENCY_A}-no-existe.png`,
+      headers: { origin: "http://localhost:3000" },
+    });
+
     assert.equal(res.headers["access-control-allow-origin"], "http://localhost:3000");
   });
 });

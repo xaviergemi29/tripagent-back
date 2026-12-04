@@ -1,55 +1,150 @@
-import fs from "node:fs";
-import { open, unlink } from "node:fs/promises";
-import path from "node:path";
+import { DeleteObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import type { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 
 /**
- * Archivos subidos (folletos PDF y logotipos) en `public/uploads/<carpeta>`, servidos por
- * @fastify/static en `<origen API>/public/uploads/…` (sin `/api`). En BD se guarda la ruta pública
- * (`/uploads/<carpeta>/<archivo>`), nunca una ruta absoluta del disco.
+ * Archivos subidos (folletos PDF y logotipos) en Cloudflare R2 (API compatible con S3).
  *
- * Única implementación de: carpetas, escritura por stream, validación por firma (magic bytes) y
- * borrado seguro. Si en el futuro se migra a almacenamiento en la nube (S3/R2), este es el único
- * módulo que cambia.
+ * - Clave del objeto: `<carpeta>/<archivo>` (`logos/agency-<id>-<ts>.png`,
+ *   `brochures/tour-<id>-<ts>.pdf`). El nombre lo genera el servidor, nunca el cliente.
+ * - En BD (`agencies.logoPath`, `tours.brochureUrl`) se guarda la **URL pública absoluta**:
+ *   `<R2_PUBLIC_BASE_URL>/<clave>`. El front la usa tal cual.
+ * - Las rutas relativas anteriores (`/uploads/<carpeta>/<archivo>`, disco local) siguen sirviéndose
+ *   en `<origen API>/public/uploads/…` (solo lectura); este módulo ya no las escribe ni las borra.
+ *
+ * Única implementación de: configuración de R2, lectura del archivo, validación por firma (magic
+ * bytes), subida y borrado seguro (solo objetos de la carpeta y con el prefijo del dueño).
  */
-export const UPLOAD_DIRS = {
-  brochures: path.join(process.cwd(), "public", "uploads", "brochures"),
-  logos: path.join(process.cwd(), "public", "uploads", "logos"),
-} as const;
+export const UPLOAD_FOLDERS = ["brochures", "logos"] as const;
+export type UploadFolder = (typeof UPLOAD_FOLDERS)[number];
 
-export type UploadFolder = keyof typeof UPLOAD_DIRS;
+// ─── Configuración ────────────────────────────────────────────────────────────
 
-/** Crea las carpetas de subida si no existen (idempotente; se llama al registrar las rutas). */
-export function ensureUploadDirs(): void {
-  for (const dir of Object.values(UPLOAD_DIRS)) {
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+export const R2_ENV_VARS = [
+  "R2_ACCOUNT_ID",
+  "R2_ACCESS_KEY_ID",
+  "R2_SECRET_ACCESS_KEY",
+  "R2_BUCKET_NAME",
+  "R2_PUBLIC_BASE_URL",
+] as const;
+
+export class StorageConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StorageConfigError";
   }
 }
 
-/** Ruta pública que se guarda en BD para un archivo de la carpeta. */
-export const toPublicUploadPath = (folder: UploadFolder, fileName: string) =>
-  `/uploads/${folder}/${fileName}`;
+type Env = Record<string, string | undefined>;
+
+export type R2Config = {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucketName: string;
+  /** Sin diagonal final (`https://files.tripagent.mx`). */
+  publicBaseUrl: string;
+};
+
+/** `R2_PUBLIC_BASE_URL` validada (http/https, sin query ni hash) y sin diagonales finales. */
+const normalizePublicBaseUrl = (raw: string): string => {
+  const value = raw.trim().replace(/\/+$/, "");
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new StorageConfigError("R2_PUBLIC_BASE_URL debe ser una URL válida (https://…).");
+  }
+  if (!["https:", "http:"].includes(url.protocol) || url.search || url.hash) {
+    throw new StorageConfigError("R2_PUBLIC_BASE_URL debe ser una URL https:// sin query ni hash.");
+  }
+  return value;
+};
+
+/** Configuración de R2. Lanza `StorageConfigError` si falta alguna variable o la URL es inválida. */
+export const resolveR2Config = (env: Env = process.env): R2Config => {
+  const missing = R2_ENV_VARS.filter((name) => !env[name]?.trim());
+  if (missing.length > 0) {
+    throw new StorageConfigError(`Faltan variables de Cloudflare R2: ${missing.join(", ")}.`);
+  }
+  const read = (name: (typeof R2_ENV_VARS)[number]) => (env[name] ?? "").trim();
+  return {
+    accountId: read("R2_ACCOUNT_ID"),
+    accessKeyId: read("R2_ACCESS_KEY_ID"),
+    secretAccessKey: read("R2_SECRET_ACCESS_KEY"),
+    bucketName: read("R2_BUCKET_NAME"),
+    publicBaseUrl: normalizePublicBaseUrl(read("R2_PUBLIC_BASE_URL")),
+  };
+};
 
 /**
- * Escribe el stream del archivo multipart en la carpeta y devuelve la ruta absoluta. Si la
- * escritura falla, borra el archivo parcial y relanza el error.
+ * Validación al arrancar (falla cerrado): en producción, o si se definió cualquier variable R2_*,
+ * la configuración debe estar completa. En desarrollo y pruebas sin R2 la API arranca y una subida
+ * responde 500 (se valida al usarla).
  */
-export async function writeUpload(
-  folder: UploadFolder,
-  fileName: string,
-  stream: NodeJS.ReadableStream,
-): Promise<string> {
-  const absolutePath = path.join(UPLOAD_DIRS[folder], path.basename(fileName));
-  try {
-    await pipeline(stream as unknown as Readable, fs.createWriteStream(absolutePath));
-  } catch (error) {
-    // Archivo que excede el límite a mitad del stream (FST_REQ_FILE_TOO_LARGE) o error de disco:
-    // no se deja el archivo parcial.
-    await removeAbsoluteFile(absolutePath);
-    throw error;
+export const assertStorageConfigAtStartup = (env: Env = process.env): void => {
+  const anyDefined = R2_ENV_VARS.some((name) => env[name]?.trim());
+  if (env.NODE_ENV === "production" || anyDefined) resolveR2Config(env);
+};
+
+let cachedClient: { signature: string; client: S3Client } | null = null;
+
+const getClient = (config: R2Config): S3Client => {
+  const signature = `${config.accountId}:${config.accessKeyId}:${config.secretAccessKey}`;
+  if (cachedClient?.signature !== signature) {
+    cachedClient = {
+      signature,
+      client: new S3Client({
+        region: "auto",
+        endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+        credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
+        // Recomendado por Cloudflare: R2 no admite todas las sumas de verificación por defecto del SDK.
+        requestChecksumCalculation: "WHEN_REQUIRED",
+        responseChecksumValidation: "WHEN_REQUIRED",
+      }),
+    };
   }
-  return absolutePath;
+  return cachedClient.client;
+};
+
+/**
+ * Operaciones crudas contra el bucket. Es el único punto que habla con la red: las pruebas lo
+ * sustituyen con `mock.method(ObjectStorage, "put" | "delete", …)`.
+ */
+export class ObjectStorage {
+  static async put(key: string, body: Buffer, contentType: string): Promise<void> {
+    const config = resolveR2Config();
+    await getClient(config).send(
+      new PutObjectCommand({
+        Bucket: config.bucketName,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+        ContentLength: body.length,
+        // La clave lleva timestamp y nunca se reescribe: se puede cachear sin límite.
+        CacheControl: "public, max-age=31536000, immutable",
+      }),
+    );
+  }
+
+  static async delete(key: string): Promise<void> {
+    const config = resolveR2Config();
+    await getClient(config).send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: key }));
+  }
+}
+
+// ─── Lectura y validación ─────────────────────────────────────────────────────
+
+/**
+ * Lee el stream del archivo multipart a memoria (el límite de multipart lo acota a ≤ 5 MB). Si el
+ * archivo excede el límite a mitad del stream, el error `FST_REQ_FILE_TOO_LARGE` se propaga.
+ * Nada se envía a R2 hasta validar tamaño y firma.
+ */
+export async function readUpload(stream: NodeJS.ReadableStream): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream as unknown as Readable) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string));
+  }
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -64,40 +159,80 @@ const FILE_SIGNATURES = {
 
 export type FileKind = keyof typeof FILE_SIGNATURES;
 
-/** ¿El archivo en disco empieza con la firma del tipo esperado? */
-export async function hasFileSignature(absolutePath: string, kind: FileKind): Promise<boolean> {
-  const handle = await open(absolutePath, "r");
-  try {
-    const header = Buffer.alloc(8);
-    const { bytesRead } = await handle.read(header, 0, header.length, 0);
-    return FILE_SIGNATURES[kind].some(
-      (signature) =>
-        bytesRead >= signature.length && header.subarray(0, signature.length).equals(signature),
-    );
-  } finally {
-    await handle.close();
-  }
+const CONTENT_TYPES: Record<FileKind, string> = {
+  pdf: "application/pdf",
+  png: "image/png",
+  jpg: "image/jpeg",
+};
+
+/** ¿El contenido empieza con la firma del tipo esperado? */
+export function hasFileSignature(content: Buffer, kind: FileKind): boolean {
+  return FILE_SIGNATURES[kind].some(
+    (signature) =>
+      content.length >= signature.length && content.subarray(0, signature.length).equals(signature),
+  );
+}
+
+// ─── Subida y borrado ─────────────────────────────────────────────────────────
+
+/** Nombre de archivo seguro: solo letras, dígitos, punto, guion y guion bajo (sin rutas). */
+const SAFE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * Sube un archivo YA validado y devuelve su clave (para limpiar si la base no se actualiza) y la
+ * URL pública que se guarda en BD.
+ */
+export async function storeUpload(
+  folder: UploadFolder,
+  fileName: string,
+  content: Buffer,
+  kind: FileKind,
+): Promise<{ key: string; publicUrl: string }> {
+  if (!SAFE_FILE_NAME.test(fileName)) throw new Error("Nombre de archivo inválido");
+  const { publicBaseUrl } = resolveR2Config();
+  const key = `${folder}/${fileName}`;
+  await ObjectStorage.put(key, content, CONTENT_TYPES[kind]);
+  return { key, publicUrl: `${publicBaseUrl}/${key}` };
 }
 
 /**
- * Borra el archivo de una ruta pública guardada en BD. Solo actúa dentro de la carpeta indicada y,
- * si se pasa `requiredPrefix`, solo sobre archivos cuyo nombre empieza con él (p. ej. `tour-<id>-`),
- * para que un valor manipulado nunca borre el archivo de otro tour u otra agencia. Ignora archivos
- * que ya no existen.
+ * Clave del objeto de una URL guardada en BD, solo si es de R2, de la carpeta indicada y su nombre
+ * empieza con `requiredPrefix` (p. ej. `tour-<id>-`), para que un valor manipulado nunca borre el
+ * archivo de otro tour u otra agencia. Rutas locales anteriores (`/uploads/…`) → `null`.
+ */
+export function resolveOwnedUploadKey(
+  folder: UploadFolder,
+  storedUrl: string | null | undefined,
+  requiredPrefix: string,
+): string | null {
+  if (!storedUrl || !/^https?:\/\//i.test(storedUrl)) return null;
+  let publicBaseUrl: string;
+  try {
+    ({ publicBaseUrl } = resolveR2Config());
+  } catch {
+    return null; // Sin R2 configurado, ninguna URL puede ser nuestra.
+  }
+  const folderBase = `${publicBaseUrl}/${folder}/`;
+  if (!storedUrl.startsWith(folderBase)) return null;
+  const fileName = storedUrl.slice(folderBase.length);
+  if (!SAFE_FILE_NAME.test(fileName) || !fileName.startsWith(requiredPrefix)) return null;
+  return `${folder}/${fileName}`;
+}
+
+/**
+ * Borra el objeto de una URL guardada en BD (ver `resolveOwnedUploadKey`). Es de mejor esfuerzo:
+ * un fallo de R2 no tumba la petición (la base ya quedó actualizada).
  */
 export async function removeUpload(
   folder: UploadFolder,
-  publicPath: string | null | undefined,
-  requiredPrefix?: string,
+  storedUrl: string | null | undefined,
+  requiredPrefix: string,
 ): Promise<void> {
-  const prefix = `/uploads/${folder}/`;
-  if (!publicPath?.startsWith(prefix)) return;
-  const fileName = path.basename(publicPath);
-  if (requiredPrefix && !fileName.startsWith(requiredPrefix)) return;
-  await unlink(path.join(UPLOAD_DIRS[folder], fileName)).catch(() => undefined);
+  const key = resolveOwnedUploadKey(folder, storedUrl, requiredPrefix);
+  if (key) await ObjectStorage.delete(key).catch(() => undefined);
 }
 
-/** Borra un archivo por su ruta absoluta (limpieza tras un error). Ignora si no existe. */
-export async function removeAbsoluteFile(absolutePath: string | null): Promise<void> {
-  if (absolutePath) await unlink(absolutePath).catch(() => undefined);
+/** Borra un objeto recién subido por su clave (limpieza tras un error). Ignora fallos. */
+export async function removeStoredUpload(key: string | null): Promise<void> {
+  if (key) await ObjectStorage.delete(key).catch(() => undefined);
 }

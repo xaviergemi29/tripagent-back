@@ -1,6 +1,8 @@
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
+import { mock } from "node:test";
 import { buildApp } from "../src/app.js";
+import { ObjectStorage } from "../src/shared/storage/uploads.js";
 import {
   HOLDER_TOKEN_HEADER,
   createHolderAccessToken,
@@ -121,3 +123,31 @@ export const toLayout = (rows: (string | null | object)[][]) =>
   rows.map((row) =>
     row.map((cell) => (typeof cell === "string" && cell !== "AISLE" ? seatCell(cell) : cell)),
   );
+
+/** Dominio público de R2 que usan las pruebas de archivos (ninguna prueba toca la red). */
+export const R2_TEST_PUBLIC_BASE_URL = "https://files.test.tripagent.mx";
+
+/**
+ * Configura Cloudflare R2 con valores de prueba (solo para este proceso: cada archivo de prueba
+ * corre en el suyo) y sustituye `ObjectStorage` para registrar las subidas y borrados sin red.
+ * Restaurar con `mock.restoreAll()`.
+ */
+export function mockObjectStorage(options: { failPut?: boolean } = {}) {
+  Object.assign(process.env, {
+    R2_ACCOUNT_ID: "cuenta-de-prueba",
+    R2_ACCESS_KEY_ID: "llave-de-prueba",
+    R2_SECRET_ACCESS_KEY: "secreto-de-prueba",
+    R2_BUCKET_NAME: "tripagent-test",
+    R2_PUBLIC_BASE_URL: `${R2_TEST_PUBLIC_BASE_URL}/`,
+  });
+  const puts: { key: string; body: Buffer; contentType: string }[] = [];
+  const deletes: string[] = [];
+  mock.method(ObjectStorage, "put", async (key: string, body: Buffer, contentType: string) => {
+    if (options.failPut) throw new Error("R2 no disponible");
+    puts.push({ key, body, contentType });
+  });
+  mock.method(ObjectStorage, "delete", async (key: string) => {
+    deletes.push(key);
+  });
+  return { puts, deletes };
+}

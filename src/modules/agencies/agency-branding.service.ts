@@ -3,10 +3,10 @@ import { db } from "../../db/index.js";
 import { agencies, agencyBranding } from "../../db/schema.js";
 import type { UpdateBrandingBody } from "./agency.schema.js";
 import { NotFoundError } from "../../shared/errors/domain-errors.js";
-import { removeUpload, UPLOAD_DIRS } from "../../shared/storage/uploads.js";
+import { removeUpload } from "../../shared/storage/uploads.js";
 
-/** Carpeta física de los logotipos (servida en <origen API>/public/uploads/logos/…). */
-export const LOGOS_DIR = UPLOAD_DIRS.logos;
+/** Prefijo del nombre de los logotipos de una agencia (`logos/agency-<id>-<ts>.png|jpg` en R2). */
+export const logoFilePrefix = (agencyId: string) => `agency-${agencyId}-`;
 
 /** Colores que usa una agencia sin fila en `agency_branding` (mismos defaults que la tabla). */
 export const DEFAULT_BRANDING_COLORS = {
@@ -24,7 +24,7 @@ type BrandingColorsRow = {
 /**
  * Identidad visual de la agencia para los comprobantes PDF:
  * - colores en `agency_branding` (1:1, se crea con upsert al guardar por primera vez);
- * - logotipo como archivo físico en `public/uploads/logos`, con su ruta en `agencies.logoPath`.
+ * - logotipo como objeto en Cloudflare R2, con su URL pública en `agencies.logoPath`.
  */
 export class AgencyBrandingService {
   /** Colores efectivos: los guardados o, si la agencia no tiene fila, los de por defecto. */
@@ -105,8 +105,11 @@ export class AgencyBrandingService {
     });
   }
 
-  /** Borra el archivo de un logotipo. Ignora rutas ajenas a `/uploads/logos/` y archivos faltantes. */
-  static async removeLogoFile(logoPath: string | null) {
-    await removeUpload("logos", logoPath);
+  /**
+   * Borra el objeto del logotipo anterior. Solo actúa sobre URLs de R2 de la carpeta `logos/` con el
+   * prefijo de la propia agencia; ignora rutas locales anteriores y objetos faltantes.
+   */
+  static async removeLogoFile(agencyId: string, logoPath: string | null) {
+    await removeUpload("logos", logoPath, logoFilePrefix(agencyId));
   }
 }

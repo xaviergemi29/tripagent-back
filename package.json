@@ -33,6 +33,7 @@
     "typescript-eslint": "^8.70.0"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1173.0",
     "@fastify/cookie": "^11.1.2",
     "@fastify/cors": "^11.3.0",
     "@fastify/jwt": "^10.2.2",
